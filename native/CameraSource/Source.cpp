@@ -18,6 +18,7 @@ class CameraSource final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaS
     std::mutex mutex_;
     bool shutdown_=false, running_=false;
 public:
+    ~CameraSource() { Shutdown(); }
     HRESULT initialize(IMFAttributes* activation) {
         LC_TRY(MFCreateAttributes(&attrs_,8));
         LC_TRY(activation->CopyAllItems(attrs_.Get()));

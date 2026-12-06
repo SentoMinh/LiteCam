@@ -7,8 +7,8 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Check | Command | Result |
 |---|---|---|
 | Core logic and real UDP | `dotnet run --project tests/LiteCam.Tests -c Release` | **27/27 PASS** |
-| Native channel, bridge, source reader, file loop, stop-to-black | `build\LiteCamNativeTests.exe` | **32/32 PASS** |
-| Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 32/32, core 27/27, UI, browser and VDO checks |
+| Native channel, bridge, source reader, file loop, stop-to-black | `build\LiteCamNativeTests.exe` | **34/34 PASS** |
+| Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 34/34, core 27/27, UI, browser and VDO checks |
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
 | UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
@@ -38,7 +38,7 @@ Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and
 - Receiver datagrams over 16 KB are dropped; non-finite and malformed values are rejected; valid values clamp to 0–1.
 - The OSC test sends a real UDP datagram, receives the exact `/tracking/face/v1` blob, observes neutral after phone silence, and observes silence after Stop.
 - The browser is created with host objects disabled, permissions denied, downloads/popups blocked, and navigation restricted to the receiver host. Frames are one bounded shared buffer with one in-flight frame and an acknowledgement before reuse.
-- The source/staging DLL exports `DllRegisterServer`/`DllUnregisterServer`; the installer script creates the fixed-size `frames.bin` (7,372,864 bytes), grants the installing user write access only to that file, and grants Frame Server read access.
+- The source/staging DLL exports `DllRegisterServer`/`DllUnregisterServer`; the installer script creates the fixed-size `frames.bin` (7,372,864 bytes), grants the LiteCam user read/write access to frame data only (no delete), and grants Frame Server read access.
 
 ## Not verified in this session
 

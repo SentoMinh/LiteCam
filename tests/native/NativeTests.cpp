@@ -70,6 +70,39 @@ static void testChannel(const std::filesystem::path& dir) {
     require(reader.copy(out.data(), out.size(), w, h) && out[100] == 0xff0000ffu, "latest frame replaces previous");
 }
 
+static void testMissingFrames(const std::filesystem::path& dir) {
+    auto folder = dir / L"litecam-missing-frames";
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+    std::filesystem::create_directories(folder, ec);
+    auto copy = folder / L"LiteCamSource.dll";
+    if (!CopyFileW((dir / L"LiteCamSource.dll").c_str(), copy.c_str(), FALSE)) {
+        require(false, "copy source DLL for missing-frame test");
+        return;
+    }
+    HMODULE module = LoadLibraryW(copy.c_str());
+    require(module != nullptr, "load source DLL without frames.bin");
+    if (module) {
+        auto getClass = reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
+            GetProcAddress(module, "DllGetClassObject"));
+        HRESULT hr = E_FAIL;
+        if (getClass) {
+            ComPtr<IClassFactory> factory;
+            hr = getClass(LiteCamClsid, IID_PPV_ARGS(&factory));
+            ComPtr<IMFActivate> activate;
+            if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate));
+            ComPtr<IMFMediaSource> source;
+            if (SUCCEEDED(hr)) hr = activate->ActivateObject(IID_PPV_ARGS(&source));
+            if (source) source->Shutdown();
+            require(FAILED(hr), "source activation fails when frames.bin is missing");
+        } else {
+            require(false, "missing-frame source exports DllGetClassObject");
+        }
+        FreeLibrary(module);
+    }
+    std::filesystem::remove_all(folder, ec);
+}
+
 static void testFitFrame() {
     std::vector<uint32_t> input(64 * 48, 0xff0000ffu); // opaque red in BGRA order
     std::vector<uint32_t> output(160 * 90);
@@ -203,6 +236,7 @@ int wmain() {
     requireHr(provisionFrames(dir), "provision frames.bin beside source DLL");
 
     testChannel(dir);
+    testMissingFrames(dir);
     testFitFrame();
     std::printf("stage: bridge\n");
 

@@ -32,7 +32,7 @@ Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native bu
 1. Start `LiteCam.exe`.
 2. Press **Install camera** and approve the UAC prompt once. This copies `LiteCamSource.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts write access to `frames.bin`, and registers the COM media source. It does not touch OBS or any other camera.
 3. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
-4. In Discord (or another camera consumer), select **LiteCam Windows Virtual Camera**. The virtual camera exists while LiteCam is running; Stop removes it and consumers get a clean stream end. A still-open consumer receives black after the source-loss timeout.
+4. In Discord (or another camera consumer), select **LiteCam Windows Virtual Camera**. The virtual camera is created by **Start camera** and removed by **Stop**; a consumer still holding it sees the device disappear. While it is running, source loss produces black after 1.5 seconds. Installed-consumer and Discord behavior were not tested here (see `docs/verification.md`).
 5. To remove it later, press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
 
 The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.

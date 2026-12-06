@@ -14,11 +14,9 @@ New-Item -ItemType Directory -Force -Path $data | Out-Null
 $target = Join-Path $data 'LiteCamSource.dll'
 $userSid = if ($UserSid -match '^S-1-[0-9-]+$') { $UserSid } else { ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value }
 
-# Replace a previous copy. Frame Server may still hold it if a consumer is open.
+# Replace a previous copy without unregistering it first. If a consumer holds the DLL,
+# the copy fails and the existing registration remains intact; close consumers and retry.
 $regsvr = Join-Path $env:WINDIR 'System32\regsvr32.exe'
-if (Test-Path -LiteralPath $target) {
-    & $regsvr /s /u $target 2>$null | Out-Null
-}
 try {
     Copy-Item -LiteralPath $source -Destination $target -Force
 } catch {
@@ -34,14 +32,15 @@ try {
     if ($stream.Length -ne $frameSize) { $stream.SetLength($frameSize) }
 } finally { $stream.Dispose() }
 
-# Frame Server runs as Local Service / Local System. Users need modify access to frames.bin so
-# LiteCam can publish. Do not grant write access to the DLL or the directory.
-& icacls $target /grant:r "*${userSid}:RX" '*S-1-5-19:RX' '*S-1-5-18:RX' '*S-1-5-32-544:F' | Out-Null
+# Frame Server runs as Local Service / Local System. The LiteCam user gets read/write
+# access to frame data only (no DELETE). Do not grant write access to the DLL or directory.
+& icacls $target /inheritance:r /grant:r "*${userSid}:RX" '*S-1-5-19:RX' '*S-1-5-18:RX' '*S-1-5-32-544:F' | Out-Null
 if ($LASTEXITCODE) { throw "Could not set camera DLL permissions (icacls exit $LASTEXITCODE)." }
 & icacls $data /inheritance:r `
     /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*${userSid}:(OI)(CI)RX" '*S-1-5-19:(OI)(CI)RX' | Out-Null
 if ($LASTEXITCODE) { throw "Could not restrict camera data permissions (icacls exit $LASTEXITCODE)." }
-& icacls $frames /grant:r "*${userSid}:M" '*S-1-5-19:R' '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+# RW is read/write frame data without DELETE; the camera only needs to update the file.
+& icacls $frames /inheritance:r /grant:r "*${userSid}:RW" '*S-1-5-19:R' '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
 if ($LASTEXITCODE) { throw "Could not set frame file permissions (icacls exit $LASTEXITCODE)." }
 
 & $regsvr /s $target

@@ -28,6 +28,7 @@ struct State {
     HANDLE stopEvent = nullptr;
 };
 State state;
+std::mutex lifecycle; // serialises Open/Close/Play/Stop; never held while waiting on data locks
 
 std::filesystem::path dataDirectory() {
     wchar_t buffer[32768];
@@ -266,6 +267,7 @@ HRESULT stopPlayer() {
 
 LC_EXPORT HRESULT LC_Open(int width, int height, int fps) {
     if (!validProfile(width, height, fps)) return E_INVALIDARG;
+    std::lock_guard life(lifecycle);
     {
         std::lock_guard lock(state.mutex);
         if (state.open) return (state.width == width && state.height == height && state.fps == fps) ? S_OK : E_UNEXPECTED;
@@ -337,6 +339,7 @@ LC_EXPORT HRESULT LC_Publish(const void* pixels, int width, int height, int stri
 
 LC_EXPORT HRESULT LC_Play(const wchar_t* path, int loop, int rotation, int mirror) {
     if (!path || !*path || !validRotation(rotation)) return E_INVALIDARG;
+    std::lock_guard life(lifecycle);
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     int width, height, fps;
@@ -376,6 +379,7 @@ LC_EXPORT HRESULT LC_Play(const wchar_t* path, int loop, int rotation, int mirro
 }
 
 LC_EXPORT HRESULT LC_StopPlayer() {
+    std::lock_guard life(lifecycle);
     HRESULT hr = stopPlayer();
     if (state.stopEvent) {
         CloseHandle(state.stopEvent);
@@ -410,6 +414,7 @@ LC_EXPORT HRESULT LC_Status(int64_t* frames, int* playerState) {
 }
 
 LC_EXPORT HRESULT LC_Close() {
+    std::lock_guard life(lifecycle);
     HANDLE com = nullptr;
     // .NET calls this from a UI thread; never uninitialise an apartment we did not create.
     HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);

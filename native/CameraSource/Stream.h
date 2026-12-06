@@ -7,18 +7,19 @@
 #include <chrono>
 
 class CameraStream final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaStream2,IMFMediaStream,IMFMediaEventGenerator>,IKsControl> {
-    ComPtr<IMFMediaSource> parent_;
+    IMFMediaSource* parent_ = nullptr; // non-owning: the source owns this stream; avoids a cycle
     ComPtr<IMFStreamDescriptor> descriptor_;
     ComPtr<IMFMediaEventQueue> events_;
     ComPtr<IMFVideoSampleAllocator> allocator_;
     ComPtr<IUnknown> manager_;
     std::mutex mutex_;
+    std::mutex op_; // serialises start/stop so worker_/allocator_ are not joined twice
     std::condition_variable changed_;
     std::thread worker_;
     std::array<ComPtr<IUnknown>,16> tokens_;
     size_t read_ = 0, pending_ = 0;
     MF_STREAM_STATE state_ = MF_STREAM_STATE_STOPPED;
-    bool shutdown_ = false, nv12_ = false, ownsAllocator_ = false;
+    bool shutdown_ = false, nv12_ = false, ownsAllocator_ = false, initialized_ = false;
     int w_ = 640, h_ = 480, fps_ = 30;
     FrameChannel channel_;
     std::vector<uint32_t> raw_, fitted_;
@@ -87,7 +88,12 @@ class CameraStream final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaS
             }
             auto at=steady_clock::now();
             HRESULT hr=deliver(token.Get());
-            if (FAILED(hr)) { events_->QueueEventParamVar(MEError,GUID_NULL,hr,nullptr); break; }
+            if (FAILED(hr)) {
+                events_->QueueEventParamVar(MEError,GUID_NULL,hr,nullptr);
+                std::lock_guard lock(mutex_);
+                if(state_==MF_STREAM_STATE_RUNNING){state_=MF_STREAM_STATE_STOPPED;changed_.notify_all();}
+                break;
+            }
             due=std::max(due+nanoseconds(1000000000/fps_),at);
         }
         if (SUCCEEDED(com)) CoUninitialize();
@@ -101,7 +107,7 @@ public:
         LC_TRY(attrs->SetUINT32(MF_DEVICESTREAM_STREAM_ID,0));
         LC_TRY(attrs->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED,1));
         LC_TRY(attrs->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES,MFFrameSourceTypes_Color));
-        channel_.open(directory,false);
+        LC_TRY(channel_.open(directory,false));
         channel_.profile(w_,h_,fps_);
         // The active producer profile comes first. Cached clients may request another profile.
         std::array<ComPtr<IMFMediaType>,8> types; size_t i=0;
@@ -110,6 +116,10 @@ public:
         IMFMediaType* list[8];
         for(i=0;i<types.size();++i) list[i]=types[i].Get();
         LC_TRY(MFCreateStreamDescriptor(0,8,list,&descriptor_));
+        LC_TRY(descriptor_->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY,PINNAME_VIDEO_CAPTURE));
+        LC_TRY(descriptor_->SetUINT32(MF_DEVICESTREAM_STREAM_ID,0));
+        LC_TRY(descriptor_->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED,1));
+        LC_TRY(descriptor_->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES,MFFrameSourceTypes_Color));
         ComPtr<IMFMediaTypeHandler> handler; LC_TRY(descriptor_->GetMediaTypeHandler(&handler));
         LC_TRY(handler->SetCurrentMediaType(list[0]));
         parent_=parent;
@@ -130,9 +140,21 @@ public:
         return allocator_ ? allocator_->SetDirectXManager(p) : S_OK;
     }
     HRESULT start(IMFMediaType* type) {
-        std::lock_guard lock(mutex_);
+        std::lock_guard opLock(op_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (shutdown_) return MF_E_SHUTDOWN;
         if (state_==MF_STREAM_STATE_RUNNING) return S_OK;
+        if (worker_.joinable()) {
+            // The worker exited after MEError. Join it outside the lock before reusing
+            // the stream; it no longer touches shared state after setting STOPPED.
+            lock.unlock(); worker_.join(); lock.lock();
+            if (shutdown_) return MF_E_SHUTDOWN;
+            if (initialized_) {
+                initialized_=false;
+                allocator_->UninitializeSampleAllocator();
+                if (ownsAllocator_) { allocator_.Reset(); ownsAllocator_=false; }
+            }
+        }
         // Frame Server supplies an allocator through IMFSampleAllocatorControl. A direct
         // consumer (SourceReader, tests) does not, so fall back to a private allocator.
         if (!allocator_) {
@@ -152,35 +174,46 @@ public:
         LC_TRY(handler->SetCurrentMediaType(selected.Get()));
         try {raw_.resize(MaxPixels); fitted_.resize(size_t(w_)*h_);} catch (...) {return E_OUTOFMEMORY;}
         LC_TRY(allocator_->InitializeSampleAllocator(5,selected.Get()));
+        initialized_=true;
         state_=MF_STREAM_STATE_RUNNING;
         try {worker_=std::thread([this]{run();});}
-        catch (...) {state_=MF_STREAM_STATE_STOPPED; allocator_->UninitializeSampleAllocator();return E_OUTOFMEMORY;}
+        catch (...) {state_=MF_STREAM_STATE_STOPPED; initialized_=false; allocator_->UninitializeSampleAllocator();return E_OUTOFMEMORY;}
         return events_->QueueEventParamVar(MEStreamStarted,GUID_NULL,S_OK,nullptr);
     }
     HRESULT stop() {
+        std::lock_guard opLock(op_);
+        bool wasRunning=false;
         {
-            std::lock_guard lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             if (shutdown_) return MF_E_SHUTDOWN;
-            if (state_==MF_STREAM_STATE_STOPPED) return S_OK;
+            wasRunning = state_ != MF_STREAM_STATE_STOPPED;
             state_=MF_STREAM_STATE_STOPPED;
             for(auto& t : tokens_) t.Reset();
             pending_=read_=0; changed_.notify_all();
+            lock.unlock();
+            if(worker_.joinable()) worker_.join();
+            if(initialized_) {
+                initialized_=false;
+                allocator_->UninitializeSampleAllocator();
+                if (ownsAllocator_) { allocator_.Reset(); ownsAllocator_=false; }
+            }
         }
-        if(worker_.joinable()) worker_.join();
-        LC_TRY(allocator_->UninitializeSampleAllocator());
-        if (ownsAllocator_) { allocator_.Reset(); ownsAllocator_=false; }
-        return events_->QueueEventParamVar(MEStreamStopped,GUID_NULL,S_OK,nullptr);
+        return wasRunning ? events_->QueueEventParamVar(MEStreamStopped,GUID_NULL,S_OK,nullptr) : S_OK;
     }
     void shutdown() {
         stop();
         std::lock_guard lock(mutex_);
-        shutdown_=true; parent_.Reset(); allocator_.Reset(); manager_.Reset();
+        shutdown_=true; parent_=nullptr; allocator_.Reset(); manager_.Reset();
         channel_.close();
         if(events_) events_->Shutdown();
     }
     EVENT_METHODS
     KS_METHODS
-    STDMETHODIMP GetMediaSource(IMFMediaSource** v) override { std::lock_guard lock(mutex_);return shutdown_?MF_E_SHUTDOWN:parent_.CopyTo(v); }
+    STDMETHODIMP GetMediaSource(IMFMediaSource** v) override {
+        if(!v)return E_POINTER; *v=nullptr;
+        std::lock_guard lock(mutex_);
+        return (shutdown_||!parent_)?MF_E_SHUTDOWN:parent_->QueryInterface(IID_PPV_ARGS(v));
+    }
     STDMETHODIMP GetStreamDescriptor(IMFStreamDescriptor** v) override {return descriptor_.CopyTo(v);}
     STDMETHODIMP RequestSample(IUnknown* token) override {
         std::lock_guard lock(mutex_);
