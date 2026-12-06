@@ -120,6 +120,8 @@ struct BridgeApi {
     HRESULT (*open)(int, int, int) = nullptr;
     HRESULT (*publish)(const void*, int, int, int, int, int, int) = nullptr;
     HRESULT (*play)(const wchar_t*, int, int, int) = nullptr;
+    HRESULT (*playDevice)(const wchar_t*, int, int) = nullptr;
+    int (*deviceCount)() = nullptr;
     HRESULT (*stopPlayer)() = nullptr;
     HRESULT (*close)() = nullptr;
     HRESULT (*copyLatest)(void*, int) = nullptr;
@@ -130,11 +132,13 @@ struct BridgeApi {
         open = reinterpret_cast<decltype(open)>(GetProcAddress(module, "LC_Open"));
         publish = reinterpret_cast<decltype(publish)>(GetProcAddress(module, "LC_Publish"));
         play = reinterpret_cast<decltype(play)>(GetProcAddress(module, "LC_Play"));
+        playDevice = reinterpret_cast<decltype(playDevice)>(GetProcAddress(module, "LC_PlayDevice"));
+        deviceCount = reinterpret_cast<decltype(deviceCount)>(GetProcAddress(module, "LC_DeviceCount"));
         stopPlayer = reinterpret_cast<decltype(stopPlayer)>(GetProcAddress(module, "LC_StopPlayer"));
         close = reinterpret_cast<decltype(close)>(GetProcAddress(module, "LC_Close"));
         copyLatest = reinterpret_cast<decltype(copyLatest)>(GetProcAddress(module, "LC_CopyLatest"));
         status = reinterpret_cast<decltype(status)>(GetProcAddress(module, "LC_Status"));
-        return open && publish && play && stopPlayer && close && copyLatest && status;
+        return open && publish && play && stopPlayer && close && copyLatest && status && playDevice && deviceCount;
     }
     ~BridgeApi() { if (module) FreeLibrary(module); }
 };
@@ -297,6 +301,8 @@ int wmain() {
     require(loaded, "load LiteCamBridge.dll exports");
     if (loaded) {
         requireHr(api.open(640, 480, 30), "open bridge 640x480x30");
+        require(api.deviceCount() >= 0, "enumerate video capture devices");
+        require(FAILED(api.playDevice(L"Z:\\definitely-missing-camera", 0, 0)), "reject missing camera device");
         std::vector<uint32_t> rgba(640 * 480, 0);
         for (auto& p : rgba) p = 0xff1ec80au; // memory bytes R=10, G=200, B=30, A=255
         requireHr(api.publish(rgba.data(), 640, 480, 640 * 4, 1, 0, 0), "publish browser-style RGBA frame");

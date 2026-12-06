@@ -21,6 +21,7 @@ var folder=Path.Combine(Path.GetTempPath(),"LiteCam-tests-"+Guid.NewGuid());Dire
 var store=new SettingsStore(Path.Combine(folder,"settings.json"));
 var settings=new AppSettings { Source="C:\\動画\\test.mp4", Mode=OutputMode.Osc, PhoneAddress="127.0.0.1" };store.Save(settings);
 Check(store.Load(out _).Source==settings.Source && store.Load(out _).Mode==OutputMode.Osc,"persist independent settings/unicode");
+settings.SourceKind="Camera device";settings.CameraDeviceId="\\\\?\\test-camera";settings.CameraDeviceName="Test Camera";store.Save(settings);var deviceSettings=store.Load(out _);Check(deviceSettings.SourceKind=="Camera device"&&deviceSettings.CameraDeviceId==settings.CameraDeviceId&&deviceSettings.CameraDeviceName=="Test Camera","persist camera device selection");
 File.WriteAllText(store.Path,"{broken"); Check(store.Load(out var warning).Width==640 && warning!=null,"recover corrupt settings");
 File.WriteAllText(store.Path,"{\"Width\":99999,\"Height\":1,\"Fps\":0}");Check(store.Load(out _).Width==640,"validate persisted profile");
 File.WriteAllText(store.Path,"{\"Width\":1920,\"Height\":1080,\"Fps\":30}");Check(store.Load(out _).Width==1920,"accept Full HD profile");

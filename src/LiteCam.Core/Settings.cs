@@ -7,6 +7,8 @@ public sealed class AppSettings {
  public string Source {get;set;}="";
  public string VideoPath {get;set;}="";
  public string ReceiverUrl {get;set;}="";
+ public string CameraDeviceId {get;set;}="";
+ public string CameraDeviceName {get;set;}="";
  public int Width {get;set;}=640;
  public int Height {get;set;}=480;
  public int Fps {get;set;}=30;
@@ -24,8 +26,8 @@ public sealed class AppSettings {
   if(Fps!=15&&Fps!=30) Fps=30;
   if(Rotation is not (0 or 90 or 180 or 270))Rotation=0;
   if(!Enum.IsDefined(Mode))Mode=OutputMode.Camera;
-  if(SourceKind is not ("Video file" or "VDO.Ninja" or "Phone video"))SourceKind="Video file";
-  Source??="";VideoPath??="";ReceiverUrl??="";PhoneAddress??="";DestinationAddress??="127.0.0.1";
+  if(SourceKind is not ("Video file" or "Camera device" or "VDO.Ninja" or "Phone video"))SourceKind="Video file";
+  Source??="";VideoPath??="";ReceiverUrl??="";CameraDeviceId??="";CameraDeviceName??="";PhoneAddress??="";DestinationAddress??="127.0.0.1";
   if(ListenPort is <1 or >65535)ListenPort=49983;if(DestinationPort is <1 or >65535)DestinationPort=9000;
   if(Neutral==null||Neutral.Length!=102||Neutral.Any(v=>!float.IsFinite(v)||v<0||v>=1))Neutral=new float[102];
  }

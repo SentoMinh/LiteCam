@@ -2,7 +2,7 @@
 
 LiteCam is a small Windows 11 app with one output switch:
 
-- **Virtual camera** — serves a local video file, a VDO.Ninja receiver, or phone video to Discord and other Windows camera consumers.
+- **Virtual camera** — serves a local video file, a Windows camera/capture device, a VDO.Ninja receiver, or phone video to Discord and other Windows camera consumers.
 - **VRChat OSC** — receives iFacialMocap expressions from an iPhone and sends VRChat's native `/tracking/face/v1` OSC blob.
 
 Exactly one pipeline runs at a time. Switching stops the old pipeline and releases its browser/decoder/camera resources before the next starts. The app remembers separate camera and OSC settings.
@@ -31,8 +31,8 @@ Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native bu
 
 1. Start `LiteCam.exe`.
 2. Press **Install camera** and approve the UAC prompt once. If old camera files remain, the button reads **Repair camera**; the app shows whether the camera is installed, not registered, or has an outdated frame buffer. **Setup log** opens `C:\ProgramData\LiteCam-setup.log`. This copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, and registers the COM media source. It does not touch OBS or any other camera.
-3. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
-4. After installation, LiteCam creates the camera device when the app starts, before **Start camera**. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Closing LiteCam or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
+3. LiteCam creates the camera device when the app starts, before **Start camera**. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Closing LiteCam or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
+4. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
 5. To remove it later, press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
 
 The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.
@@ -40,8 +40,9 @@ The camera writes a bounded two-slot shared frame file. Frame Server maps it rea
 ## Camera sources
 
 - **Video file** — decoded through Media Foundation, scaled inside the reader before RGB32 readback, looped, aspect-preserved with letterboxing, and supports 0/90/180/270 rotation and mirror. Unsupported codecs report an error; supported codecs are whatever Media Foundation can decode on the machine (the tested sample is H.264). The default reader path keeps 30 FPS at 480p for ~1% CPU; a 4500×3000 source measured ~27 FPS and 1.1 GB, so 4K files are a known heavy case.
+- **Camera device** — enumerates Windows-visible cameras and capture cards through Media Foundation and opens the selected device only while started. This removes OBS for typical UVC/DirectShow devices. Cameras that Windows cannot enumerate still cannot be captured; OBS Virtual Camera is itself selectable, but then OBS must still be running.
 - **VDO.Ninja / Phone video** — loads the receiver page in an isolated, muted, no-host-object WebView2. Only HTTPS `vdo.ninja`/`www.vdo.ninja` **view** links (not publishing links) are accepted. Remote content cannot call native functions. Raw RGBA frames travel through one bounded shared buffer with one in-flight frame.
-- The app never opens a physical camera for VDO.Ninja and does not request microphone access.
+- VDO.Ninja/Phone mode never opens a physical camera and requests no microphone. Camera-device mode opens only the selected device and mutes its audio.
 
 Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 30 or 15 FPS. The 4K preset is marked heavy: it uses a much larger frame buffer and measured ~37% CPU / 1.46 GB in the benchmark. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder. Larger sources are scaled to the selected output profile; selecting a profile does not make the source decode cheaper.
 

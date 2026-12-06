@@ -3,10 +3,11 @@ namespace LiteCam.App;
 internal sealed class CameraSession(AppSettings settings):IOutputSession {
  BrowserSource? browser;bool opened;
  internal string Status {
-  get{if(browser!=null)return browser.Status;if(!opened)return "Stopped";NativeCamera.LC_Status(out long frames,out int state);return state switch {2=>"Video finished",<0=>$"Playback error 0x{state:X8}",_=>$"Camera running · {frames:N0} frames"};}
+  get{if(browser!=null)return browser.Status;if(!opened)return "Stopped";NativeCamera.LC_Status(out long frames,out int state);return state switch {2=>"Video finished",<0=>settings.SourceKind=="Camera device"?$"Camera device error 0x{state:X8}":$"Playback error 0x{state:X8}",_=>$"Camera running · {frames:N0} frames"};}
  }
  public async Task StartAsync(CancellationToken token){
   if(settings.SourceKind=="Video file"){if(!File.Exists(settings.Source))throw new FileNotFoundException("Choose an existing video file.");}
+  else if(settings.SourceKind=="Camera device"){if(string.IsNullOrWhiteSpace(settings.CameraDeviceId))throw new InvalidOperationException("Select a camera device first.");}
   else SourceValidation.ReceiverUri(settings.Source);
   token.ThrowIfCancellationRequested();
   opened=true;
@@ -17,6 +18,9 @@ internal sealed class CameraSession(AppSettings settings):IOutputSession {
    token.ThrowIfCancellationRequested();
    if(settings.SourceKind=="Video file"){
     await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_Play(Path.GetFullPath(settings.Source),settings.Loop?1:0,settings.Rotation,settings.Mirror?1:0),"Opening video"));
+    token.ThrowIfCancellationRequested();
+   }else if(settings.SourceKind=="Camera device"){
+    await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_PlayDevice(settings.CameraDeviceId,settings.Rotation,settings.Mirror?1:0),"Opening camera device"));
     token.ThrowIfCancellationRequested();
    }else {browser=new BrowserSource(settings);await browser.StartAsync(token);}
   }catch{

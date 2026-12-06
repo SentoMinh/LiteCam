@@ -6,6 +6,7 @@
 #include <mfreadwrite.h>
 #include <timeapi.h>
 #include <atomic>
+#include <cwchar>
 #include <filesystem>
 #include <future>
 #include <string>
@@ -42,6 +43,39 @@ std::filesystem::path dataDirectory() {
 bool skipVirtualCamera() {
     wchar_t buffer[8];
     return GetEnvironmentVariableW(L"LITECAM_NO_VCAM", buffer, static_cast<DWORD>(std::size(buffer))) != 0;
+}
+
+HRESULT enumerateVideoDevices(std::vector<ComPtr<IMFActivate>>& devices) {
+    devices.clear();
+    ComPtr<IMFAttributes> attrs;
+    LC_TRY(MFCreateAttributes(&attrs, 2));
+    LC_TRY(attrs->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID));
+    IMFActivate** raw = nullptr;
+    UINT32 count = 0;
+    LC_TRY(MFEnumDeviceSources(attrs.Get(), &raw, &count));
+    for (UINT32 index = 0; index < count; ++index) {
+        devices.emplace_back();
+        devices.back().Attach(raw[index]);
+    }
+    CoTaskMemFree(raw);
+    return S_OK;
+}
+
+HRESULT deviceText(int index, REFGUID key, wchar_t* buffer, int capacity) {
+    if (!buffer || capacity <= 0 || index < 0) return E_INVALIDARG;
+    std::vector<ComPtr<IMFActivate>> devices;
+    LC_TRY(enumerateVideoDevices(devices));
+    if (index >= static_cast<int>(devices.size())) return E_INVALIDARG;
+    wchar_t* value = nullptr;
+    UINT32 length = 0;
+    HRESULT hr = devices[index]->GetAllocatedString(key, &value, &length);
+    if (FAILED(hr) && key == MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK) {
+        hr = devices[index]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &value, &length);
+    }
+    if (FAILED(hr)) return hr;
+    wcsncpy_s(buffer, static_cast<size_t>(capacity), value, _TRUNCATE);
+    CoTaskMemFree(value);
+    return S_OK;
 }
 
 void publishLocked(const uint32_t* pixels) {
@@ -259,6 +293,137 @@ void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int out
     if (SUCCEEDED(com)) CoUninitialize();
 }
 
+HRESULT openDeviceReader(const std::wstring& id, int outWidth, int outHeight, int rotation,
+                          ComPtr<IMFMediaSource>& source, ComPtr<IMFSourceReader>& reader,
+                          UINT32& sourceWidth, UINT32& sourceHeight, UINT32& fpsNumerator, UINT32& fpsDenominator) {
+    ComPtr<IMFAttributes> attrs;
+    LC_TRY(MFCreateAttributes(&attrs, 2));
+    LC_TRY(attrs->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID));
+    LC_TRY(attrs->SetString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, id.c_str()));
+    HRESULT hr = MFCreateDeviceSource(attrs.Get(), &source);
+    if (FAILED(hr)) {
+        std::vector<ComPtr<IMFActivate>> devices;
+        LC_TRY(enumerateVideoDevices(devices));
+        for (auto& device : devices) {
+            wchar_t* link = nullptr; UINT32 linkLength = 0;
+            wchar_t* name = nullptr; UINT32 nameLength = 0;
+            bool match = false;
+            if (SUCCEEDED(device->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, &link, &linkLength)))
+                match = _wcsicmp(link, id.c_str()) == 0;
+            if (!match && SUCCEEDED(device->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &nameLength)))
+                match = _wcsicmp(name, id.c_str()) == 0;
+            CoTaskMemFree(link); CoTaskMemFree(name);
+            if (match) { source.Reset(); hr = device->ActivateObject(IID_PPV_ARGS(&source)); break; }
+        }
+        if (!source) return FAILED(hr) ? hr : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    }
+    ComPtr<IMFAttributes> readerAttrs;
+    LC_TRY(MFCreateAttributes(&readerAttrs, 3));
+    LC_TRY(readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE));
+    LC_TRY(readerAttrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE));
+    LC_TRY(MFCreateSourceReaderFromMediaSource(source.Get(), readerAttrs.Get(), &reader));
+    return configureReader(reader.Get(), outWidth, outHeight, rotation, sourceWidth, sourceHeight, fpsNumerator, fpsDenominator);
+}
+
+void deviceLoop(std::wstring id, int rotation, bool mirror, int outWidth, int outHeight, int outFps,
+                std::promise<HRESULT> ready) {
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool timerRaised = timeBeginPeriod(1) == TIMERR_NOERROR;
+    HANDLE precisionTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
+    auto paceWait = [&](ULONGLONG milliseconds) -> bool {
+        if (precisionTimer) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(std::max<ULONGLONG>(1, milliseconds) * 10000);
+            if (SetWaitableTimer(precisionTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                HANDLE handles[2] = {state.stopEvent, precisionTimer};
+                return WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0;
+            }
+        }
+        return WaitForSingleObject(state.stopEvent, static_cast<DWORD>(std::min<ULONGLONG>(milliseconds, 1000))) != WAIT_OBJECT_0;
+    };
+    ComPtr<IMFMediaSource> source;
+    ComPtr<IMFSourceReader> reader;
+    UINT32 sourceWidth = 0, sourceHeight = 0, fpsNumerator = outFps, fpsDenominator = 1;
+    HRESULT hr = openDeviceReader(id, outWidth, outHeight, rotation, source, reader, sourceWidth, sourceHeight, fpsNumerator, fpsDenominator);
+    if (FAILED(hr)) {
+        state.playerState.store(hr);
+        ready.set_value(hr);
+        if (reader) reader.Reset();
+        if (source) source->Shutdown();
+        if (timerRaised) timeEndPeriod(1);
+        if (precisionTimer) CloseHandle(precisionTimer);
+        if (SUCCEEDED(com)) CoUninitialize();
+        return;
+    }
+    std::vector<uint32_t> local;
+    try { local.resize(static_cast<size_t>(outWidth) * outHeight); }
+    catch (...) {
+        state.playerState.store(E_OUTOFMEMORY);
+        ready.set_value(E_OUTOFMEMORY);
+        if (source) source->Shutdown();
+        if (timerRaised) timeEndPeriod(1);
+        if (precisionTimer) CloseHandle(precisionTimer);
+        if (SUCCEEDED(com)) CoUninitialize();
+        return;
+    }
+    state.playerState.store(1);
+    ready.set_value(S_OK);
+    int sourceFps = std::max(1, static_cast<int>((fpsNumerator + fpsDenominator / 2) / fpsDenominator));
+    const ULONGLONG frameMs = 1000ull / std::max(1, std::min(outFps, sourceFps));
+    ULONGLONG nextWall = GetTickCount64();
+    for (;;) {
+        if (WaitForSingleObject(state.stopEvent, 0) == WAIT_OBJECT_0) break;
+        DWORD flags = 0;
+        ComPtr<IMFSample> sample;
+        hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, nullptr, &sample);
+        if (FAILED(hr)) { state.playerState.store(hr); break; }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { state.playerState.store(MF_E_END_OF_STREAM); break; }
+        if (!sample) continue;
+        ULONGLONG now = GetTickCount64();
+        if (now + 2 < nextWall) {
+            if (!paceWait(nextWall - now)) break;
+            now = GetTickCount64();
+            if (now + 2 < nextWall) continue;
+        }
+        ComPtr<IMFMediaBuffer> buffer;
+        if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
+        ComPtr<IMF2DBuffer> twoD;
+        BYTE* line = nullptr;
+        BYTE* base = nullptr;
+        LONG pitch = static_cast<LONG>(sourceWidth) * 4;
+        DWORD length = 0;
+        bool locked2D = false;
+        if (SUCCEEDED(buffer.As(&twoD)) && SUCCEEDED(twoD->Lock2D(&line, &pitch))) {
+            base = line; locked2D = true;
+        } else if (FAILED(buffer->Lock(&base, nullptr, &length))) {
+            continue;
+        } else {
+            line = base;
+        }
+        if (std::abs(static_cast<long long>(pitch)) < 4ll * sourceWidth) {
+            if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
+            continue;
+        }
+        hr = fitFrame(line, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight), pitch, false, rotation, mirror,
+            local.data(), outWidth, outHeight);
+        if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
+        if (FAILED(hr)) { state.playerState.store(hr); break; }
+        {
+            std::lock_guard lock(state.mutex);
+            if (!state.open) break;
+            state.channel.publish(local.data(), outWidth, outHeight);
+            state.frames.fetch_add(1, std::memory_order_relaxed);
+        }
+        nextWall = now + frameMs;
+    }
+    if (state.playerState.load() == 1) state.playerState.store(0);
+    if (reader) reader.Reset();
+    if (source) source->Shutdown();
+    if (timerRaised) timeEndPeriod(1);
+    if (precisionTimer) CloseHandle(precisionTimer);
+    if (SUCCEEDED(com)) CoUninitialize();
+}
+
 HRESULT stopPlayer() {
     stopPlayerThread();
     std::lock_guard lock(state.mutex);
@@ -338,6 +503,50 @@ LC_EXPORT HRESULT LC_Open(int width, int height, int fps) {
     }
     return hr;
 }
+
+LC_EXPORT int LC_DeviceCount() {
+    std::lock_guard life(lifecycle);
+    HANDLE com = nullptr;
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    HRESULT mf = MFStartup(MF_VERSION);
+    if (FAILED(mf)) { if (com) CoUninitialize(); return -1; }
+    std::vector<ComPtr<IMFActivate>> devices;
+    HRESULT hr = enumerateVideoDevices(devices);
+    int result = SUCCEEDED(hr) ? static_cast<int>(devices.size()) : -1;
+    MFShutdown();
+    if (com) CoUninitialize();
+    return result;
+}
+
+LC_EXPORT HRESULT LC_DeviceName(int index, wchar_t* buffer, int capacity) {
+    if (!buffer || capacity <= 0) return E_INVALIDARG;
+    std::lock_guard life(lifecycle);
+    HANDLE com = nullptr;
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    HRESULT mf = MFStartup(MF_VERSION);
+    if (FAILED(mf)) { if (com) CoUninitialize(); return mf; }
+    HRESULT hr = deviceText(index, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, buffer, capacity);
+    MFShutdown();
+    if (com) CoUninitialize();
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_DeviceId(int index, wchar_t* buffer, int capacity) {
+    if (!buffer || capacity <= 0) return E_INVALIDARG;
+    std::lock_guard life(lifecycle);
+    HANDLE com = nullptr;
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    HRESULT mf = MFStartup(MF_VERSION);
+    if (FAILED(mf)) { if (com) CoUninitialize(); return mf; }
+    HRESULT hr = deviceText(index, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, buffer, capacity);
+    MFShutdown();
+    if (com) CoUninitialize();
+    return hr;
+}
+
 
 LC_EXPORT HRESULT LC_EnsureCamera() {
     if (skipVirtualCamera()) return S_FALSE;
@@ -439,6 +648,45 @@ LC_EXPORT HRESULT LC_Play(const wchar_t* path, int loop, int rotation, int mirro
     state.playerState.store(1);
     try {
         state.player = std::thread(playerLoop, std::wstring(path), loop != 0, rotation, mirror != 0, width, height, fps,
+            std::move(promise));
+    } catch (...) {
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+        state.playerState.store(E_OUTOFMEMORY);
+        return E_OUTOFMEMORY;
+    }
+    HRESULT hr = result.get();
+    if (FAILED(hr)) {
+        if (state.player.joinable()) state.player.join();
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+        state.playerState.store(hr);
+    }
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_PlayDevice(const wchar_t* id, int rotation, int mirror) {
+    if (!id || !*id || !validRotation(rotation)) return E_INVALIDARG;
+    std::lock_guard life(lifecycle);
+    int width, height, fps;
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.open) return E_UNEXPECTED;
+        width = state.width; height = state.height; fps = state.fps;
+    }
+    if (state.player.joinable() || state.stopEvent) {
+        SetEvent(state.stopEvent);
+        if (state.player.joinable()) state.player.join();
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+    }
+    state.stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!state.stopEvent) return lastError();
+    std::promise<HRESULT> promise;
+    auto result = promise.get_future();
+    state.playerState.store(1);
+    try {
+        state.player = std::thread(deviceLoop, std::wstring(id), rotation, mirror != 0, width, height, fps,
             std::move(promise));
     } catch (...) {
         CloseHandle(state.stopEvent);
