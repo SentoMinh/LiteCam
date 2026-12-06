@@ -53,7 +53,7 @@ internal sealed class BrowserSource(AppSettings settings,bool selfTest=false,boo
  }
  public Task StopAsync(){
   stopped=true;retry.Stop();retry.Dispose();
-  if(view!=null){view.CoreWebView2?.Stop();view.Dispose();view=null;}
+  if(view!=null){try{view.CoreWebView2?.Stop();}catch(InvalidOperationException){}view.Dispose();view=null;}
   buffer?.Dispose();buffer=null;host?.Dispose();host=null;detail="Stopped";
   return Task.CompletedTask;
  }

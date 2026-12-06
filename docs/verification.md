@@ -12,8 +12,8 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
 | UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
-| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 925 frames in 32.5 s; app CPU 0.35%, browser CPU 1.35%; app 64.8 MB, browser peak 458.8 MB; **0 browser processes after Stop** |
-| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,263 frames; publisher 640×480, not paused; 3.06 Mbps |
+| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 918 frames in 35.6 s; app CPU 0.31%, browser CPU 1.15%; app 64.7 MB, browser peak 455.7 MB; **0 browser processes after Stop** |
+| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,268 frames; publisher 640×480, not paused; 3.07 Mbps |
 | Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |
 
 The native test uses `C:\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\media\oobe-intro.mp4` (H.264, 4500×3000, 30 FPS) or `LITECAM_TEST_VIDEO`. It directly loads the source DLL and its COM class (no administrator registration) and confirms the reader receives the published frame, the file loops, Stop clears to black, and a missing file is rejected.
@@ -28,7 +28,7 @@ Command: `.\scripts\benchmark.ps1 -Seconds 15 -Video <file>`. Numbers are the ap
 | 1920×1080 H.264 60 FPS | 448 | 29.4 FPS (capped to 30) | 2.65% | 192 MB | 46 MB |
 | 4500×3000 H.264 30 FPS | 412 | 26.9 FPS | 24.4% | 1,119 MB | 47 MB |
 
-The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K case is **not** within the supplied budget; it is reported honestly as a heavy-source limitation.
+The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K case is **not** within the supplied budget; it is reported honestly as a heavy-source limitation. The provisional 400 MB browser working-set ceiling was **exceeded** (455.7 MB peak in the final run); app+browser CPU remained about 1.5%. Browser memory is reported as measured, not as meeting the provisional budget.
 
 Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and 1080p because each frame copied through a staging surface. It was removed from the default path in favor of Media Foundation CPU decode, which held 29–30 FPS with the CPU/memory numbers above. The trade-off is higher CPU on very large frames.
 
