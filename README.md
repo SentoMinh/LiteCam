@@ -30,10 +30,10 @@ Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native bu
 ## First run
 
 1. Start `LiteCam.exe`.
-2. Press **Install camera** and approve the UAC prompt once. If old camera files remain, the button reads **Repair camera**; the app shows whether the camera is installed, not registered, or has an outdated frame buffer. **Setup log** opens `C:\ProgramData\LiteCam-setup.log`. This copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, and registers the COM media source. It does not touch OBS or any other camera.
+2. Open the **Camera** menu and press **Install camera**; approve the UAC prompt once. If old camera files remain, the menu item reads **Repair camera**, and the menu button shows whether the camera is installed, not registered, or has an outdated frame buffer. **Setup log** in the same menu opens `C:\ProgramData\LiteCam-setup.log`. This copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, and registers the COM media source. It does not touch OBS or any other camera.
 3. LiteCam creates the camera device when the app starts, before **Start camera**. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Closing LiteCam or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
 4. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
-5. To remove it later, press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
+5. To remove it later, open the **Camera** menu and press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
 
 The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.
 
@@ -61,11 +61,11 @@ A headset that hides your upper face prevents reliable iPhone ARKit tracking. Pu
 
 ## Updates
 
-Use **Check updates** in the app or the tray menu. It reads the latest GitHub Release for `SentoMinh/LiteCam`, compares the tag version with the running assembly, downloads `LiteCam-win-x64.zip`, verifies the release's SHA-256 asset, extracts it, then launches `scripts/apply-update.ps1` after LiteCam exits. The helper waits for the process, copies the new files, and restarts LiteCam.
+Use **More** > **Check for updates** or the tray menu. It reads the latest GitHub Release for `SentoMinh/LiteCam`, compares the tag version with the running assembly, downloads `LiteCam-win-x64.zip`, verifies the release's SHA-256 asset, extracts it, then launches `scripts/apply-update.ps1` after LiteCam exits. The helper waits for the process, copies the new files, and restarts LiteCam.
 
 - Public repository: unauthenticated GitHub access works.
 - Private repository: set a read-only `LITECAM_GITHUB_TOKEN` environment variable before starting LiteCam.
-- After an update that changes `LiteCamSource.dll`, the app shows **needs repair**; press **Repair camera** once (UAC) so Frame Server uses the new source.
+- After an update that changes `LiteCamSource.dll`, the **Camera** button shows **repair**; choose **Repair camera** once (UAC) so Frame Server uses the new source.
 - Tag releases as `v1.2.3` and push the tag. `.github/workflows/release.yml` builds the native DLLs, packages the app, writes `LiteCam-win-x64.zip.sha256`, and publishes the release.
 - The update code is unsigned. Only use releases from the repository you trust.
 

@@ -11,13 +11,14 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 41/41, core 31/31, UI, browser and VDO checks |
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
-| UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
-| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 928 frames in 32.6 s; app CPU 0.41%, browser CPU 1.40%; app 65.1 MB, browser peak 451.7 MB; **0 browser processes after Stop** |
-| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,304 frames; publisher 640×480, not paused; 3.07 Mbps |
+| UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, compact **640×232 client**, `artifacts\ui.png` |
+| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 928 frames in 32.6 s; app CPU 0.41%, browser CPU 1.45%; app 64.8 MB, browser peak 450.1 MB; **0 browser processes after Stop** |
+| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,300 frames; publisher 640×480, not paused; 3.07 Mbps |
 | Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |
 | Installed camera probe, stopped | `dist\LiteCam\LiteCamProbe.exe 1` after UAC install | Enumerated **LiteCam (Windows Virtual Camera)**; read 30 RGB frames, 30 black while stopped |
 | Installed camera + file playback | bridge `LC_Open`/`LC_Play` with H.264 sample, then `LiteCamProbe.exe 3` | Enumerated camera; **91 RGB frames, 0 black in 3 s** through Frame Server |
 | Camera-device path | bridge `LC_PlayDevice` using the LiteCam virtual camera as the input device | Enumerated device, captured **59 frames in 2 s**; real UVC/capture-card input untested |
+| Live source switch while output runs | 1280×720 60 output; started a 4500×3000 H.264 file, then changed the file path through the UI | Pipeline restarted without removing the virtual camera; status returned to 24–30 source FPS, format controls stayed disabled, and `LiteCamProbe` read **30 frames, 0 black** |
 | Update download path | `LiteCam.exe --update-download` against a local GitHub-release mock | Checked v9.9.9, downloaded zip, verified SHA-256, extracted files |
 | Live GitHub update check | 1.0.0 binary `--check-updates` against public `v1.0.1` | Found v1.0.1 and the release asset URLs |
 | Live GitHub update download | 1.0.0 binary `--update-download` | Downloaded the public v1.0.1 asset, verified SHA-256, extracted |
@@ -47,7 +48,7 @@ Command: `.\scripts\benchmark.ps1 -Seconds 10 -Video <file> -Width <w> -Height <
 
 The 4K preset is functional but explicitly heavy: it requires the 66,355,264-byte shared frame file and a much larger consumer allocator pool. It is not recommended as a daily setting.
 
-The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K source case and 4K output profile are **not** within the supplied budget; they are reported honestly as heavy-source/experimental limits. The provisional 400 MB browser working-set ceiling was **exceeded** (451.7 MB peak in the final run); app+browser CPU remained about 1.8%. Browser memory is reported as measured, not as meeting the provisional budget.
+The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K source case and 4K output profile are **not** within the supplied budget; they are reported honestly as heavy-source/experimental limits. The provisional 400 MB browser working-set ceiling was **exceeded** (450.1 MB peak in the final run); app+browser CPU remained about 1.9%. Browser memory is reported as measured, not as meeting the provisional budget.
 
 Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and 1080p because each frame copied through a staging surface. It was removed from the default path in favor of Media Foundation CPU decode, which held 29–30 FPS with the CPU/memory numbers above. The trade-off is higher CPU on very large frames.
 
