@@ -18,7 +18,7 @@ internal sealed class MainForm:Form {
  readonly TableLayoutPanel sourceHost=new(){Dock=DockStyle.Top,ColumnCount=1,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=Padding.Empty};
  readonly PictureBox picture=new(){Size=new Size(320,180),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(25,28,30),Visible=false};
  readonly System.Windows.Forms.Timer timer=new(){Interval=200};readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="LiteCam"};
- CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,pendingModeChange;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
+ CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,pendingModeChange,cameraReady;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
  public MainForm(SettingsStore store){
   this.store=store;settings=store.Load(out var warning);profile.Width=200;
   Text="LiteCam";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(810,730);MinimumSize=new Size(700,650);StartPosition=FormStartPosition.CenterScreen;
@@ -39,7 +39,7 @@ internal sealed class MainForm:Form {
   root.Controls.Add(Flow(installButton,removeButton,setupLogButton,cameraState));
   var bottom=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Dock=DockStyle.Fill,Margin=new Padding(0,14,0,0)};bottom.Controls.Add(status);bottom.Controls.Add(metrics);bottom.Controls.Add(picture);root.Controls.Add(bottom);
   mode.SelectedIndex=(int)settings.Mode;kind.SelectedItem=settings.SourceKind;source.Text=settings.Source;profile.SelectedIndex=settings.Width switch{3840=>3,1920=>2,1280=>1,_=>0};fps.SelectedIndex=settings.Fps==15?1:0;rotation.SelectedIndex=settings.Rotation/90;loop.Checked=settings.Loop;mirror.Checked=settings.Mirror;preview.Checked=settings.Preview;phone.Text=settings.PhoneAddress;listenPort.Value=settings.ListenPort;destination.Text=settings.DestinationAddress;destinationPort.Value=settings.DestinationPort;
-  mode.SelectedIndexChanged+=async(_,_)=>{if(loading)return;ReadControls();Save();ShowMode();if(busy){pendingModeChange=true;return;}if(controller.IsRunning)await Apply(true);};
+  mode.SelectedIndexChanged+=async(_,_)=>{if(loading)return;ReadControls();Save();ShowMode();if(busy){pendingModeChange=true;return;}if(controller.IsRunning)await Apply(true);else if(settings.Mode==OutputMode.Camera)_=EnsureCameraAsync();else _=Task.Run(()=>NativeCamera.LC_ShutdownCamera());};
   kind.SelectedIndexChanged+=(_,_)=>{if(loading)return;RememberSource();settings.SourceKind=kind.Text;source.Text=kind.Text=="Video file"?settings.VideoPath:settings.ReceiverUrl;ReadControls();Save();ShowMode();};
   browse.Click+=(_,_)=>{using var file=new OpenFileDialog{Filter="Video files|*.mp4;*.mov;*.m4v;*.wmv;*.avi;*.mkv;*.webm|All files|*.*"};if(file.ShowDialog(this)==DialogResult.OK){source.Text=file.FileName;ReadControls();Save();}};
   source.Leave+=(_,_)=>{ReadControls();Save();};phone.Leave+=(_,_)=>{ReadControls();Save();};destination.Leave+=(_,_)=>{ReadControls();Save();};
@@ -49,7 +49,7 @@ internal sealed class MainForm:Form {
   listenPort.ValueChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};destinationPort.ValueChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
   start.Click+=async(_,_)=>await Apply(!controller.IsRunning);
   tray.DoubleClick+=(_,_)=>Restore();var menu=new ContextMenuStrip();menu.Items.Add("Open LiteCam",null,(_,_)=>Restore());menu.Items.Add("Exit",null,(_,_)=>Close());tray.ContextMenuStrip=menu;
-  timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;RefreshCameraState();
+  timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;RefreshCameraState();if(cameraReady&&mode.SelectedIndex==0)_=EnsureCameraAsync();
  }
  static ComboBox Choice(params string[] values){var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=185};c.Items.AddRange(values);c.SelectedIndex=0;return c;}
  static TableLayoutPanel Grid(){var g=new TableLayoutPanel{AutoSize=true,Dock=DockStyle.Top,ColumnCount=2,Margin=new Padding(0,4,0,8)};g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,155));g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return g;}
@@ -64,7 +64,7 @@ internal sealed class MainForm:Form {
   if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;SetConfig(false);browse.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
   try{
    await controller.StopAsync();camera=null;osc=null;ClearPreview();
-   if(run){if(settings.Mode==OutputMode.Camera){camera=new CameraSession(Clone());await controller.SwitchAsync(camera);}else{osc=new OscSession(settings);await controller.SwitchAsync(osc);}}
+   if(run){if(settings.Mode==OutputMode.Camera){camera=new CameraSession(Clone());await controller.SwitchAsync(camera);}else{try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}osc=new OscSession(settings);await controller.SwitchAsync(osc);}}
    status.Text=run?"Started":"Stopped";
   }catch(Exception e){camera=null;osc=null;status.Text=e.Message;}
   finally{busy=false;mode.Enabled=true;start.Enabled=true;SetConfig(!controller.IsRunning);ShowMode();browse.Enabled=!controller.IsRunning&&kind.Text=="Video file";if(pendingModeChange){pendingModeChange=false;if(controller.IsRunning){try{BeginInvoke(new Action(async()=>await Apply(true)));}catch(ObjectDisposedException){}}}}
@@ -88,7 +88,9 @@ internal sealed class MainForm:Form {
   string script=Path.Combine(AppContext.BaseDirectory,"scripts",remove?"remove-camera.ps1":"install-camera.ps1");
   if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return;}
   busy=true;installButton.Enabled=false;removeButton.Enabled=false;
+  bool installed=false;
   try{
+   if(remove){try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}}
    string sid=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??"";
    string arguments="-NoProfile -ExecutionPolicy Bypass -File \""+script+"\"";
    if(!remove&&sid.Length>0)arguments+=" -UserSid \""+sid+"\"";
@@ -101,11 +103,12 @@ internal sealed class MainForm:Form {
     else if(code==2)status.Text="Camera was unregistered, but some files are still in use. Close Discord/camera apps, then press Remove camera again to clean up.";
     else ShowSetupLog("Remove camera failed (exit "+code+")");
    }else{
-    if(code==0)status.Text="Camera installed. Start a source, then select LiteCam in Discord; restart Discord if it does not appear.";
+    if(code==0){status.Text="Camera installed. Start a source, then select LiteCam in Discord; restart Discord if it does not appear.";installed=true;}
     else ShowSetupLog("Install camera failed (exit "+code+")");
    }
   }catch(Exception e){status.Text=action+": "+e.Message;}
   finally{busy=false;RefreshCameraState();}
+  if(!remove&&installed&&cameraReady)await EnsureCameraAsync();
  }
  static string SetupLogPath()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LiteCam-setup.log");
  static string? ReadSetupLogTail(){try{var lines=File.ReadAllLines(SetupLogPath());return lines.Length==0?"(empty setup log)":string.Join(Environment.NewLine,lines.Skip(Math.Max(0,lines.Length-14)));}catch{return null;}}
@@ -117,7 +120,7 @@ internal sealed class MainForm:Form {
   string data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LiteCam");
   bool files=Directory.Exists(data);bool keyOk=!string.IsNullOrWhiteSpace(dll)&&File.Exists(dll);
   long frames=0;try{var info=new FileInfo(Path.Combine(data,"frames.bin"));if(info.Exists)frames=info.Length;}catch{}
-  bool framesOk=frames==FrameFileBytes;
+  bool framesOk=frames==FrameFileBytes;cameraReady=keyOk&&framesOk;
   if(controller.IsRunning){cameraState.Text="Camera: installed · output running";cameraState.ForeColor=Color.SeaGreen;}
   else if(keyOk&&framesOk){cameraState.Text="Camera: installed";cameraState.ForeColor=Color.SeaGreen;}
   else if(keyOk){cameraState.Text="Camera: installed · buffer needs repair";cameraState.ForeColor=Color.DarkOrange;}
@@ -127,6 +130,7 @@ internal sealed class MainForm:Form {
   installButton.Enabled=!busy&&!controller.IsRunning;
   removeButton.Enabled=!busy&&!controller.IsRunning&&(keyOk||files);
  }
+ async Task EnsureCameraAsync(){if(!cameraReady)return;try{await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_EnsureCamera(),"Creating virtual camera"));}catch(Exception e){if(!controller.IsRunning)status.Text="Camera device: "+e.Message;}}
  void ShowHelp()=>MessageBox.Show(this,"CAMERA MODE\nSelect a file, or open vdo.ninja on your phone, publish its camera, and paste the receiver/view link here. Start LiteCam and select it in Discord or another camera app.\n\nOSC MODE\nInstall iFacialMocap on an iPhone with TrueDepth. Use the same reachable Wi-Fi network. Enter the phone's IP here, and set the phone app's destination to this PC, port 49983. Allow local-network access. Enable OSC in VRChat and use an avatar with Face Tracking / Use All Tracking Keys.\n\nPC addresses: "+string.Join(", ",System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()).Where(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork))+"\n\nSwitching output stops the previous pipeline. You may also need to switch phone apps. A VR headset covering your face prevents this iPhone tracking method. No video-to-expression inference runs on your PC.","Phone setup",MessageBoxButtons.OK,MessageBoxIcon.Information);
- async void ClosingAsync(object? sender,FormClosingEventArgs e){if(allowClose)return;e.Cancel=true;if(busy)return;busy=true;timer.Stop();try{await controller.StopAsync();}catch{}ReadControls();Save();ClearPreview();tray.Visible=false;tray.Dispose();timer.Dispose();allowClose=true;Close();}
+ async void ClosingAsync(object? sender,FormClosingEventArgs e){if(allowClose)return;e.Cancel=true;if(busy)return;busy=true;timer.Stop();try{await controller.StopAsync();}catch{}try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}ReadControls();Save();ClearPreview();tray.Visible=false;tray.Dispose();timer.Dispose();allowClose=true;Close();}
 }

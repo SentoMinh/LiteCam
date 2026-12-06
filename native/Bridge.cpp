@@ -62,18 +62,21 @@ void stopPlayerThread() {
     if (state.player.joinable()) state.player.join();
 }
 
-void closeLocked() {
+void closeChannelLocked() {
     state.channel.clear();
     state.channel.close();
-    if (state.camera) {
-        state.camera->Remove();
-        state.camera.Reset();
-    }
     state.open = false;
     state.width = state.height = state.fps = 0;
     state.fitted.clear();
     state.frames.store(0);
     state.playerState.store(0);
+}
+
+void removeCameraLocked() {
+    if (state.camera) {
+        state.camera->Remove();
+        state.camera.Reset();
+    }
 }
 
 HRESULT configureReader(IMFSourceReader* reader, int outputWidth, int outputHeight, int rotation,
@@ -275,10 +278,18 @@ LC_EXPORT HRESULT LC_Open(int width, int height, int fps) {
     HANDLE com = nullptr;
     HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
-    HRESULT mf = MFStartup(MF_VERSION);
-    if (FAILED(mf)) {
-        if (com) CoUninitialize();
-        return mf;
+    bool startedMf = false;
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.mfStarted) {
+            HRESULT mf = MFStartup(MF_VERSION);
+            if (FAILED(mf)) {
+                if (com) CoUninitialize();
+                return mf;
+            }
+            state.mfStarted = true;
+            startedMf = true;
+        }
     }
     HRESULT hr = S_OK;
     {
@@ -303,26 +314,93 @@ LC_EXPORT HRESULT LC_Open(int width, int height, int fps) {
                     publishBlackLocked();
                 }
             }
-            if (SUCCEEDED(hr) && !skipVirtualCamera()) {
+            if (SUCCEEDED(hr) && !state.camera && !skipVirtualCamera()) {
                 ComPtr<IMFVirtualCamera> camera;
                 hr = MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
                     MFVirtualCameraAccess_CurrentUser, L"LiteCam", LiteCamId, nullptr, 0, &camera);
                 if (SUCCEEDED(hr)) hr = camera->Start(nullptr);
                 if (SUCCEEDED(hr)) state.camera = camera;
             }
-            if (FAILED(hr)) closeLocked();
+            if (FAILED(hr)) closeChannelLocked();
         }
         if (FAILED(hr)) {
             state.playerState.store(hr);
-        } else {
-            state.mfStarted = true;
         }
     }
     if (FAILED(hr)) {
-        MFShutdown();
+        bool stopMf = false;
+        if (startedMf) {
+            std::lock_guard lock(state.mutex);
+            if (!state.camera && !state.open) { state.mfStarted = false; stopMf = true; }
+        }
+        if (stopMf) MFShutdown();
         if (com) CoUninitialize();
     }
     return hr;
+}
+
+LC_EXPORT HRESULT LC_EnsureCamera() {
+    if (skipVirtualCamera()) return S_FALSE;
+    std::lock_guard life(lifecycle);
+    {
+        std::lock_guard lock(state.mutex);
+        if (state.camera) return S_OK;
+    }
+    HANDLE com = nullptr;
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    HRESULT hr = S_OK;
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.mfStarted) {
+            hr = MFStartup(MF_VERSION);
+            if (SUCCEEDED(hr)) state.mfStarted = true;
+        }
+    }
+    if (SUCCEEDED(hr)) {
+        std::lock_guard lock(state.mutex);
+        if (!state.camera) {
+            ComPtr<IMFVirtualCamera> camera;
+            hr = MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
+                MFVirtualCameraAccess_CurrentUser, L"LiteCam", LiteCamId, nullptr, 0, &camera);
+            if (SUCCEEDED(hr)) hr = camera->Start(nullptr);
+            if (SUCCEEDED(hr)) state.camera = camera;
+        }
+    }
+    if (FAILED(hr)) {
+        bool stopMf = false;
+        {
+            std::lock_guard lock(state.mutex);
+            if (!state.open && state.mfStarted) { state.mfStarted = false; stopMf = true; }
+            state.playerState.store(hr);
+        }
+        if (stopMf) MFShutdown();
+    }
+    if (com) CoUninitialize();
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_ShutdownCamera() {
+    std::lock_guard life(lifecycle);
+    stopPlayerThread();
+    if (state.stopEvent) {
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+    }
+    HANDLE com = nullptr;
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    bool stopMf = false;
+    {
+        std::lock_guard lock(state.mutex);
+        if (state.open) closeChannelLocked();
+        removeCameraLocked();
+        stopMf = state.mfStarted;
+        state.mfStarted = false;
+    }
+    if (stopMf) MFShutdown();
+    if (com) CoUninitialize();
+    return S_OK;
 }
 
 LC_EXPORT HRESULT LC_Publish(const void* pixels, int width, int height, int stride, int rgba, int rotation, int mirror) {
@@ -424,15 +502,10 @@ LC_EXPORT HRESULT LC_Close() {
         CloseHandle(state.stopEvent);
         state.stopEvent = nullptr;
     }
-    HRESULT hr = S_OK;
-    bool mf = false;
     {
         std::lock_guard lock(state.mutex);
-        mf = state.mfStarted;
-        if (state.open) closeLocked();
-        state.mfStarted = false;
+        if (state.open) closeChannelLocked();
     }
-    if (mf) MFShutdown();
     if (com) CoUninitialize();
-    return hr;
+    return S_OK;
 }

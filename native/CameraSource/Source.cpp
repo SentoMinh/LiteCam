@@ -110,7 +110,6 @@ public:
         LC_TRY(attrs_->SetUINT32(MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1));
         return attrs_->SetGUID(MFT_TRANSFORM_CLSID_Attribute,LiteCamClsid);
     }
-    ~Activation() { if(source_)source_->Shutdown(); }
 #include "AttributeMethods.inc"
     STDMETHODIMP ActivateObject(REFIID iid,void** result) override {
         if(!result)return E_POINTER;*result=nullptr;
@@ -130,7 +129,7 @@ public:
     }
     STDMETHODIMP ShutdownObject() override {
         std::lock_guard lock(mutex_);
-        if(source_){ source_->Shutdown(); source_.Reset(); }
+        source_.Reset(); // Frame Server may still own the source; its destructor shuts it down.
         return S_OK;
     }
 };

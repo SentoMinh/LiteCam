@@ -5,6 +5,8 @@ internal static class NativeCamera {
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_Open(int width,int height,int fps);
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_Publish(IntPtr pixels,int width,int height,int stride,int rgba,int rotation,int mirror);
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl,CharSet=CharSet.Unicode)]internal static extern int LC_Play(string path,int loop,int rotation,int mirror);
+ [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_EnsureCamera();
+ [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_ShutdownCamera();
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_StopPlayer();
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_Close();
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_CopyLatest(IntPtr destination,int capacity);

@@ -12,9 +12,11 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
 | UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
-| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 926 frames in 32.7 s; app CPU 0.33%, browser CPU 1.39%; app 64.8 MB, browser peak 456.0 MB; **0 browser processes after Stop** |
-| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,306 frames; publisher 640×480, not paused; 3.04 Mbps |
+| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 927 frames in 32.5 s; app CPU 0.43%, browser CPU 1.31%; app 64.4 MB, browser peak 462.4 MB; **0 browser processes after Stop** |
+| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,299 frames; publisher 640×480, not paused; 3.0 Mbps |
 | Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |
+| Installed camera probe, stopped | `dist\LiteCam\LiteCamProbe.exe 1` after UAC install | Enumerated **LiteCam (Windows Virtual Camera)**; read 30 RGB frames, 30 black while stopped |
+| Installed camera + file playback | bridge `LC_Open`/`LC_Play` with H.264 sample, then `LiteCamProbe.exe 3` | Enumerated camera; **91 RGB frames, 0 black in 3 s** through Frame Server |
 
 The native test uses `C:\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\media\oobe-intro.mp4` (H.264, 4500×3000, 30 FPS) or `LITECAM_TEST_VIDEO`. It directly loads the source DLL and its COM class (no administrator registration) and confirms the reader receives the published frame, the file loops, Stop clears to black, and a missing file is rejected.
 
@@ -39,7 +41,7 @@ Command: `.\scripts\benchmark.ps1 -Seconds 10 -Video <file> -Width <w> -Height <
 
 The 4K preset is functional but explicitly heavy: it requires the 66,355,264-byte shared frame file and a much larger consumer allocator pool. It is not recommended as a daily setting.
 
-The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K source case and 4K output profile are **not** within the supplied budget; they are reported honestly as heavy-source/experimental limits. The provisional 400 MB browser working-set ceiling was **exceeded** (456.0 MB peak in the final run); app+browser CPU remained about 1.7%. Browser memory is reported as measured, not as meeting the provisional budget.
+The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K source case and 4K output profile are **not** within the supplied budget; they are reported honestly as heavy-source/experimental limits. The provisional 400 MB browser working-set ceiling was **exceeded** (462.4 MB peak in the final run); app+browser CPU remained about 1.7%. Browser memory is reported as measured, not as meeting the provisional budget.
 
 Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and 1080p because each frame copied through a staging surface. It was removed from the default path in favor of Media Foundation CPU decode, which held 29–30 FPS with the CPU/memory numbers above. The trade-off is higher CPU on very large frames.
 
@@ -53,21 +55,20 @@ Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and
 
 ## Not verified in this session
 
-These require actions this agent could not perform without user elevation or a physical device. They are not claimed as passing:
+These remain untested or require a physical device. They are not claimed as passing:
 
-1. **Installed virtual camera and consumer enumeration.** The process is not elevated, so `regsvr32`/HKLM registration and `MFCreateVirtualCamera` were not run. The app exposes **Install camera** with a normal UAC prompt; after installation, run `build\LiteCamProbe.exe` and select LiteCam in Discord. The probe reports `ERROR_NOT_FOUND` before installation by design.
-2. **Discord call preview / multiple simultaneous consumers.** Requires the installed camera and interactive Discord.
-3. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
-4. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
-5. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
-6. **Five-minute per-mode and 30-minute stability runs.** Current runs are 15–45 seconds.
-7. **VR headset eye/lower-face tracking.** Explicitly outside this iPhone ARKit route.
+1. **Discord call preview / multiple simultaneous consumers.** The virtual camera is installed and `LiteCamProbe.exe` enumerates it and reads frames, but interactive Discord camera selection, call preview, and multiple consumers were not tested.
+2. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
+3. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
+4. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
+5. **Five-minute per-mode and 30-minute stability runs.** Current runs are 15–45 seconds.
+6. **VR headset eye/lower-face tracking.** Explicitly outside this iPhone ARKit route.
 
 ## Commands after installing the camera (user)
 
 ```
-build\LiteCamProbe.exe 5     # enumerate LiteCam and read 5 seconds of RGB frames
-dist\LiteCam\LiteCam.exe       # Install camera once, then Start camera
+dist\LiteCam\LiteCamProbe.exe 5   # enumerate LiteCam and read 5 seconds of RGB frames
+dist\LiteCam\LiteCam.exe          # Repair/Install if needed, then Start camera
 ```
 
-If Discord or another consumer shows no video, verify the camera exists in Windows Settings > Bluetooth & devices > Cameras, confirm LiteCam is running, and check that only one output mode is active.
+If Discord or another consumer shows no video, restart Discord, verify the camera exists in Windows Settings > Bluetooth & devices > Cameras, confirm LiteCam is running, and check that only one output mode is active.

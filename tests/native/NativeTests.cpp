@@ -93,6 +93,7 @@ static void testMissingFrames(const std::filesystem::path& dir) {
             if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate));
             ComPtr<IMFMediaSource> source;
             if (SUCCEEDED(hr)) hr = activate->ActivateObject(IID_PPV_ARGS(&source));
+        activate.Reset(); // Frame Server releases the activation after handing over the source.
             if (source) source->Shutdown();
             require(FAILED(hr), "source activation fails when frames.bin is missing");
         } else {
@@ -175,6 +176,7 @@ static void testFourKSource(const std::filesystem::path& dir) {
         HRESULT hr = getClass ? getClass(LiteCamClsid, IID_PPV_ARGS(&factory)) : E_FAIL;
         if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate));
         if (SUCCEEDED(hr)) hr = activate->ActivateObject(IID_PPV_ARGS(&source));
+        activate.Reset(); // Frame Server releases the activation after handing over the source.
         ComPtr<IMFSourceReader> reader;
         if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromMediaSource(source.Get(), nullptr, &reader);
         ComPtr<IMFMediaType> type;
@@ -226,6 +228,7 @@ static void readSourceFrame() {
         if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate));
         ComPtr<IMFMediaSource> source;
         if (SUCCEEDED(hr)) hr = activate->ActivateObject(IID_PPV_ARGS(&source));
+        activate.Reset(); // Frame Server releases the activation after handing over the source.
         ComPtr<IMFSourceReader> reader;
         if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromMediaSource(source.Get(), nullptr, &reader);
         ComPtr<IMFMediaType> type;
