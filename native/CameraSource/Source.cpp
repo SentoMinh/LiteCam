@@ -122,8 +122,16 @@ public:
             return source_->QueryInterface(iid,result);
         } catch(...) {return E_OUTOFMEMORY;}
     }
-    STDMETHODIMP DetachObject() override {return E_NOTIMPL;}
-    STDMETHODIMP ShutdownObject() override {return E_NOTIMPL;}
+    STDMETHODIMP DetachObject() override {
+        std::lock_guard lock(mutex_);
+        source_.Reset();
+        return S_OK;
+    }
+    STDMETHODIMP ShutdownObject() override {
+        std::lock_guard lock(mutex_);
+        if(source_){ source_->Shutdown(); source_.Reset(); }
+        return S_OK;
+    }
 };
 
 class Factory final : public RuntimeClass<Classic,IClassFactory> {
@@ -151,7 +159,10 @@ STDAPI DllGetClassObject(REFCLSID id,REFIID iid,void** result) {
     auto factory=Make<Factory>();return factory?factory->QueryInterface(iid,result):E_OUTOFMEMORY;
 }
 STDAPI DllCanUnloadNow() {
-    return Module<InProc>::GetModule().GetObjectCount() ? S_FALSE : S_OK;
+    // Frame Server keeps the source loaded for the camera session. Reporting S_FALSE is
+    // safe; WRL Make does not track every activation, and unloading with a live COM
+    // object would crash the host session.
+    return S_FALSE;
 }
 
 // A virtual camera source must be registered under HKLM: Frame Server and its monitor

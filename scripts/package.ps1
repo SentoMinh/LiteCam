@@ -29,11 +29,8 @@ $zip = Join-Path $dist 'LiteCam-win-x64.zip'
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path $app -DestinationPath $zip -CompressionLevel Optimal
 if (!$SkipUi) {
-    Push-Location $root
-    try {
-        & (Join-Path $app 'LiteCam.exe') --ui-smoke
-        if ($LASTEXITCODE) { throw "Packaged UI smoke failed ($LASTEXITCODE)." }
-    } finally { Pop-Location }
+    $ui = Start-Process -FilePath (Join-Path $app 'LiteCam.exe') -ArgumentList '--ui-smoke' -WorkingDirectory $root -Wait -PassThru
+    if ($ui.ExitCode) { throw "Packaged UI smoke failed ($($ui.ExitCode))." }
 }
 Get-ChildItem $app | Select-Object Name,Length
 Write-Host "Package: $app"

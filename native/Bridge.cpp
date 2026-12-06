@@ -168,7 +168,16 @@ void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int out
         if (SUCCEEDED(com)) CoUninitialize();
         return;
     }
-    std::vector<uint32_t> local(static_cast<size_t>(outWidth) * outHeight);
+    std::vector<uint32_t> local;
+    try { local.resize(static_cast<size_t>(outWidth) * outHeight); }
+    catch (...) {
+        state.playerState.store(E_OUTOFMEMORY);
+        ready.set_value(E_OUTOFMEMORY);
+        if (timerRaised) timeEndPeriod(1);
+        if (precisionTimer) CloseHandle(precisionTimer);
+        if (SUCCEEDED(com)) CoUninitialize();
+        return;
+    }
     state.playerState.store(1);
     ready.set_value(S_OK);
 

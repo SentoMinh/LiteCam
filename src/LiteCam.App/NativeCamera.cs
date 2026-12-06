@@ -9,5 +9,5 @@ internal static class NativeCamera {
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_Close();
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_CopyLatest(IntPtr destination,int capacity);
  [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)]internal static extern int LC_Status(out long frames,out int playerState);
- internal static void Check(int hr,string action){if(hr<0)throw new InvalidOperationException($"{action} failed (0x{hr:X8}). {Marshal.GetExceptionForHR(hr)?.Message}");}
+ internal static void Check(int hr,string action){if(hr<0){string message=Marshal.GetExceptionForHR(hr)?.Message??"Unknown error";if(hr==unchecked((int)0x80070002))message+=" The camera is not installed; use Install camera.";if(hr==unchecked((int)0x80070005))message+=" Allow camera access in Windows Settings > Privacy & security > Camera, or run Install camera again.";throw new InvalidOperationException($"{action} failed (0x{hr:X8}). {message}");}}
 }

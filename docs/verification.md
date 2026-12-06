@@ -8,11 +8,12 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 |---|---|---|
 | Core logic and real UDP | `dotnet run --project tests/LiteCam.Tests -c Release` | **27/27 PASS** |
 | Native channel, bridge, source reader, file loop, stop-to-black | `build\LiteCamNativeTests.exe` | **32/32 PASS** |
+| Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 32/32, core 27/27, UI, browser and VDO checks |
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
 | UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
-| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 928 frames in 33.0 s; app CPU 0.35%, browser CPU 1.12%; app 65.6 MB, browser peak 457.5 MB; **0 browser processes after Stop** |
-| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,292 frames; publisher 640×480, not paused; 3.05 Mbps |
+| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 925 frames in 32.5 s; app CPU 0.35%, browser CPU 1.35%; app 64.8 MB, browser peak 458.8 MB; **0 browser processes after Stop** |
+| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,263 frames; publisher 640×480, not paused; 3.06 Mbps |
 | Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |
 
 The native test uses `C:\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\media\oobe-intro.mp4` (H.264, 4500×3000, 30 FPS) or `LITECAM_TEST_VIDEO`. It directly loads the source DLL and its COM class (no administrator registration) and confirms the reader receives the published frame, the file loops, Stop clears to black, and a missing file is rejected.
@@ -37,7 +38,7 @@ Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and
 - Receiver datagrams over 16 KB are dropped; non-finite and malformed values are rejected; valid values clamp to 0–1.
 - The OSC test sends a real UDP datagram, receives the exact `/tracking/face/v1` blob, observes neutral after phone silence, and observes silence after Stop.
 - The browser is created with host objects disabled, permissions denied, downloads/popups blocked, and navigation restricted to the receiver host. Frames are one bounded shared buffer with one in-flight frame and an acknowledgement before reuse.
-- The source/staging DLL exports `DllRegisterServer`/`DllUnregisterServer`; the installer script creates the fixed-size `frames.bin` (7,372,864 bytes), grants users write access only to that file, and grants Frame Server read access.
+- The source/staging DLL exports `DllRegisterServer`/`DllUnregisterServer`; the installer script creates the fixed-size `frames.bin` (7,372,864 bytes), grants the installing user write access only to that file, and grants Frame Server read access.
 
 ## Not verified in this session
 

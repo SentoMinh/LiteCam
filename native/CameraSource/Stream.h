@@ -87,7 +87,7 @@ class CameraStream final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaS
             }
             auto at=steady_clock::now();
             HRESULT hr=deliver(token.Get());
-            if (FAILED(hr)) { events_->QueueEventParamVar(MEError,GUID_NULL,hr,nullptr); break; }
+            if (FAILED(hr)) { events_->QueueEventParamVar(MEError,GUID_NULL,hr,nullptr); std::lock_guard lock(mutex_); if(state_==MF_STREAM_STATE_RUNNING) state_=MF_STREAM_STATE_STOPPED; break; }
             due=std::max(due+nanoseconds(1000000000/fps_),at);
         }
         if (SUCCEEDED(com)) CoUninitialize();

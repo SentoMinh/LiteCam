@@ -18,11 +18,11 @@ using Microsoft::WRL::ComPtr;
 
 static int failures = 0;
 static void require(bool ok, const char* name) {
-    std::fprintf(stderr, "%s %s\n", ok ? "PASS" : "FAIL", name);
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", name);
     if (!ok) ++failures;
 }
 static void requireHr(HRESULT hr, const char* name) {
-    if (FAILED(hr)) std::fprintf(stderr, "  hr=0x%08lx %hs\n", hr, name);
+    if (FAILED(hr)) std::printf("  hr=0x%08lx %hs\n", hr, name);
     require(SUCCEEDED(hr), name);
 }
 
@@ -161,8 +161,8 @@ static void readSourceFrame() {
                 ComPtr<IMFSample> sample;
                 hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, nullptr, &sample);
                 ++attempts;
-                if (FAILED(hr)) { std::fprintf(stderr, "  ReadSample hr=0x%08lx\n", hr); break; }
-                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { std::fprintf(stderr, "  end of stream\n"); break; }
+                if (FAILED(hr)) { std::printf("  ReadSample hr=0x%08lx\n", hr); break; }
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { std::printf("  end of stream\n"); break; }
                 if (!sample) continue;
                 ComPtr<IMFMediaBuffer> buffer;
                 if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
@@ -172,7 +172,7 @@ static void readSourceFrame() {
                     const BYTE* centre = data + (240 * 640 + 320) * 4;
                     found = centre[2] == 0x0a && centre[1] == 0xc8 && centre[0] == 0x1e;
                     if (!found && attempts <= 3)
-                        std::fprintf(stderr, "  frame size=%lu centre=%02x%02x%02x%02x flags=%lu\n",
+                        std::printf("  frame size=%lu centre=%02x%02x%02x%02x flags=%lu\n",
                             size, centre[0], centre[1], centre[2], centre[3], flags);
                 }
                 buffer->Unlock();
@@ -189,20 +189,22 @@ static void readSourceFrame() {
 }
 
 int wmain() {
-    std::fprintf(stderr, "stage: start\n");
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+    std::printf("stage: start\n");
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || FAILED(MFStartup(MF_VERSION))) {
-        std::fprintf(stderr, "FAIL initialise Media Foundation\n");
+        std::printf("FAIL initialise Media Foundation\n");
         return 1;
     }
     auto dir = moduleDirectory();
-    std::fwprintf(stderr, L"stage: module dir %ls\n", dir.c_str());
+    std::wprintf(L"stage: module dir %ls\n", dir.c_str());
     _wputenv_s(L"LITECAM_FRAMES_DIR", dir.c_str());
     _wputenv_s(L"LITECAM_NO_VCAM", L"1");
     requireHr(provisionFrames(dir), "provision frames.bin beside source DLL");
 
     testChannel(dir);
     testFitFrame();
-    std::fprintf(stderr, "stage: bridge\n");
+    std::printf("stage: bridge\n");
 
     BridgeApi api;
     bool loaded = api.load();
@@ -215,13 +217,13 @@ int wmain() {
         std::vector<uint32_t> copied(640 * 480);
         requireHr(api.copyLatest(copied.data(), static_cast<int>(copied.size() * 4)), "copy latest frame for preview");
         require(!allBlack(copied), "preview is not black");
-        std::fprintf(stderr, "stage: source reader\n");
+        std::printf("stage: source reader\n");
         readSourceFrame();
 
         auto video = findTestVideo();
         require(!video.empty(), "find a real H.264 sample video");
         if (!video.empty()) {
-            std::fwprintf(stderr, L"stage: play %ls\n", video.c_str());
+            std::wprintf(L"stage: play %ls\n", video.c_str());
             requireHr(api.play(video.c_str(), 1, 0, 0), "open video player");
             std::this_thread::sleep_for(std::chrono::milliseconds(5200));
             int64_t frames = 0; int state = 0;

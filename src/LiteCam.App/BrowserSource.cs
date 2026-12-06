@@ -24,7 +24,7 @@ internal sealed class BrowserSource(AppSettings settings,bool selfTest=false,boo
   core.NewWindowRequested+=(_,e)=>e.Handled=true;
   core.DownloadStarting+=(_,e)=>e.Cancel=true;
   core.NavigationStarting+=(_,e)=>{if(!Allowed(e.Uri)){e.Cancel=true;detail="Blocked navigation outside the VDO.Ninja receiver.";}};
-  core.ProcessFailed+=(_,_)=>{detail="Browser receiver failed. Stop and start to reconnect.";};
+  core.ProcessFailed+=(_,_)=>{detail="Browser receiver failed — retrying";nextReload=DateTime.UtcNow.AddSeconds(2);};
   core.NavigationCompleted+=(_,e)=>{if(!e.IsSuccess){detail="Receiver unavailable — retrying";nextReload=DateTime.UtcNow.AddSeconds(Math.Min(30,2<<Math.Min(retries++,4)));}else{nextReload=DateTime.MaxValue;retries=0;detail="Waiting for VDO.Ninja publisher";}};
   if(selfTest)core.SetVirtualHostNameToFolderMapping("litecam.test",AppContext.BaseDirectory,CoreWebView2HostResourceAccessKind.DenyCors);
   buffer=environment.CreateSharedBuffer((ulong)(settings.Width*settings.Height*4));

@@ -18,7 +18,8 @@ public sealed class OscSession(AppSettings settings):IOutputSession {
   try{
    receiver=new UdpClient(AddressFamily.InterNetwork);receiver.Client.ExclusiveAddressUse=true;
    if(OperatingSystem.IsWindows())receiver.Client.IOControl(unchecked((int)0x9800000C),new byte[4],null); // Ignore ICMP reset from optional phone handshake.
-   receiver.Client.Bind(new IPEndPoint(IPAddress.Any,settings.ListenPort));
+   try{receiver.Client.Bind(new IPEndPoint(IPAddress.Any,settings.ListenPort));}
+   catch(SocketException e){await StopAsync();throw new InvalidOperationException($"UDP port {settings.ListenPort} is already in use. Close the other OSC receiver or choose a different receive port.",e);}
    sender=new UdpClient();sender.Connect(destination,settings.DestinationPort);cancel=new CancellationTokenSource();
    // Documented v1 handshake. Set the destination manually in the phone app when using a custom listen port.
    await receiver.SendAsync(Encoding.ASCII.GetBytes("iFacialMocap_sahuasouryya9218sauhuiayeta91555dy3719"),new IPEndPoint(phone,49983),token);
@@ -44,7 +45,7 @@ public sealed class OscSession(AppSettings settings):IOutputSession {
  }
  public async Task StopAsync(){
   cancel?.Cancel();if(worker!=null)await worker;worker=null;
-  if(sender!=null){try{await sender.SendAsync(FaceProtocol.Encode(new float[102]));}catch(SocketException){}sender.Dispose();sender=null;}
+  if(sender!=null){try{await sender.SendAsync(FaceProtocol.Encode(new float[102]));}catch(Exception){}sender.Dispose();sender=null;}
   receiver?.Dispose();receiver=null;cancel?.Dispose();cancel=null;latest=null;status="Stopped";
  }
 }

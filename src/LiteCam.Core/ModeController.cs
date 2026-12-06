@@ -9,7 +9,7 @@ public sealed class ModeController {
    var old=active;active=null;if(old!=null)await old.StopAsync();
    if(next==null)return;
    try{await next.StartAsync(token);active=next;}
-   catch{await next.StopAsync();throw;}
+   catch{try{await next.StopAsync();}catch{}throw;}
   }finally{gate.Release();}
  }
  public Task StopAsync()=>SwitchAsync(null);

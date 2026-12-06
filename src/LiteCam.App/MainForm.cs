@@ -15,7 +15,7 @@ internal sealed class MainForm:Form {
  readonly TableLayoutPanel sourceHost=new(){Dock=DockStyle.Top,ColumnCount=1,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=Padding.Empty};
  readonly PictureBox picture=new(){Size=new Size(320,180),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(25,28,30),Visible=false};
  readonly System.Windows.Forms.Timer timer=new(){Interval=200};readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="LiteCam"};
- CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
+ CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,pendingModeChange;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
  public MainForm(SettingsStore store){
   this.store=store;settings=store.Load(out var warning);
   Text="LiteCam";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(810,730);MinimumSize=new Size(700,650);StartPosition=FormStartPosition.CenterScreen;
@@ -27,7 +27,7 @@ internal sealed class MainForm:Form {
   AddRow(cameraPanel,"Source",kind);var sourceRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,AutoSize=true};sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));sourceRow.Controls.Add(source);sourceRow.Controls.Add(browse);AddRow(cameraPanel,"File / receiver link",sourceRow);
   var sizes=Flow(profile,fps,rotation);sizes.WrapContents=false;AddRow(cameraPanel,"Output format",sizes);var options=Flow(loop,mirror,preview);options.WrapContents=false;AddRow(cameraPanel,"Options",options);
   AddRow(oscPanel,"iPhone IP",phone);AddRow(oscPanel,"Receive port",listenPort);AddRow(oscPanel,"VRChat IP",destination);AddRow(oscPanel,"OSC port",destinationPort);
-  var calibrate=Button("Calibrate neutral",()=>{osc?.Calibrate();Save();status.Text="Neutral expression saved. Relax your face when calibrating.";});
+  var calibrate=Button("Calibrate neutral",()=>{if(osc==null){status.Text="Start OSC and wait for the phone before calibrating.";return;}osc.Calibrate();Save();status.Text="Neutral expression saved. Relax your face when calibrating.";});
   var reset=Button("Reset calibration",()=>{settings.Neutral=new float[102];Save();status.Text="Calibration reset.";});AddRow(oscPanel,"Expression baseline",Flow(calibrate,reset));
   sourceHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
   sourceHost.Controls.Add(cameraPanel,0,0);root.Controls.Add(sourceHost);
@@ -35,7 +35,7 @@ internal sealed class MainForm:Form {
   root.Controls.Add(Flow(Button("Install camera",async()=>await Install(false)),Button("Remove camera",async()=>await Install(true))));
   var bottom=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Dock=DockStyle.Fill,Margin=new Padding(0,14,0,0)};bottom.Controls.Add(status);bottom.Controls.Add(metrics);bottom.Controls.Add(picture);root.Controls.Add(bottom);
   mode.SelectedIndex=(int)settings.Mode;kind.SelectedItem=settings.SourceKind;source.Text=settings.Source;profile.SelectedIndex=settings.Width==1280?1:0;fps.SelectedIndex=settings.Fps==15?1:0;rotation.SelectedIndex=settings.Rotation/90;loop.Checked=settings.Loop;mirror.Checked=settings.Mirror;preview.Checked=settings.Preview;phone.Text=settings.PhoneAddress;listenPort.Value=settings.ListenPort;destination.Text=settings.DestinationAddress;destinationPort.Value=settings.DestinationPort;
-  mode.SelectedIndexChanged+=async(_,_)=>{if(loading)return;ReadControls();Save();ShowMode();if(controller.IsRunning)await Apply(true);};
+  mode.SelectedIndexChanged+=async(_,_)=>{if(loading)return;ReadControls();Save();ShowMode();if(busy){pendingModeChange=true;return;}if(controller.IsRunning)await Apply(true);};
   kind.SelectedIndexChanged+=(_,_)=>{if(loading)return;RememberSource();settings.SourceKind=kind.Text;source.Text=kind.Text=="Video file"?settings.VideoPath:settings.ReceiverUrl;ReadControls();Save();ShowMode();};
   browse.Click+=(_,_)=>{using var file=new OpenFileDialog{Filter="Video files|*.mp4;*.mov;*.m4v;*.wmv;*.avi;*.mkv;*.webm|All files|*.*"};if(file.ShowDialog(this)==DialogResult.OK){source.Text=file.FileName;ReadControls();Save();}};
   source.Leave+=(_,_)=>{ReadControls();Save();};phone.Leave+=(_,_)=>{ReadControls();Save();};destination.Leave+=(_,_)=>{ReadControls();Save();};
@@ -56,15 +56,16 @@ internal sealed class MainForm:Form {
  void Save(){try{store.Save(settings);}catch(Exception e)when(e is IOException or UnauthorizedAccessException){status.Text="Could not save settings: "+e.Message;}}
  void ShowMode(){bool isCamera=mode.SelectedIndex==0;cameraPanel.Visible=isCamera;oscPanel.Visible=!isCamera;var active=isCamera?(Control)cameraPanel:oscPanel;if(sourceHost.Controls.Count==0||sourceHost.Controls[0]!=active){sourceHost.Controls.Clear();sourceHost.Controls.Add(active,0,0);}browse.Enabled=kind.Text=="Video file";hint.Text=isCamera?"Choose LiteCam in Discord or another app's camera settings. Phone video uses a VDO.Ninja receiver link. Format changes take effect after Stop / Start.":"Open iFacialMocap on your iPhone. Set its destination to this PC and the receive port above. Enable OSC and native face tracking on your VRChat avatar. Your whole face must be visible.";start.Text=controller.IsRunning?"Stop":isCamera?"Start camera":"Start OSC";}
  async Task Apply(bool run){
-  if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
+  if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;SetConfig(false);browse.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
   try{
    await controller.StopAsync();camera=null;osc=null;ClearPreview();
    if(run){if(settings.Mode==OutputMode.Camera){camera=new CameraSession(Clone());await controller.SwitchAsync(camera);}else{osc=new OscSession(settings);await controller.SwitchAsync(osc);}}
    status.Text=run?"Started":"Stopped";
   }catch(Exception e){camera=null;osc=null;status.Text=e.Message;}
-  finally{busy=false;mode.Enabled=true;start.Enabled=true;foreach(Control control in new Control[]{kind,source,profile,fps,rotation,loop,mirror,phone,listenPort,destination,destinationPort})control.Enabled=!controller.IsRunning;ShowMode();browse.Enabled=!controller.IsRunning&&kind.Text=="Video file";}
+  finally{busy=false;mode.Enabled=true;start.Enabled=true;SetConfig(!controller.IsRunning);ShowMode();browse.Enabled=!controller.IsRunning&&kind.Text=="Video file";if(pendingModeChange){pendingModeChange=false;if(controller.IsRunning){try{BeginInvoke(new Action(async()=>await Apply(true)));}catch(ObjectDisposedException){}}}}
  }
  AppSettings Clone()=>System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(settings))!;
+ void SetConfig(bool enabled){foreach(Control control in new Control[]{kind,source,profile,fps,rotation,loop,mirror,phone,listenPort,destination,destinationPort})control.Enabled=enabled;}
  void Restore(){Show();WindowState=FormWindowState.Normal;Activate();tray.Visible=false;}
  void TickStatus(){
   if(!busy){if(camera!=null&&controller.IsRunning)status.Text=camera.Status;if(osc!=null&&controller.IsRunning)status.Text=$"{osc.Status} · received {osc.Received:N0} / sent {osc.Sent:N0}";}
