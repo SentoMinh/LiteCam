@@ -34,10 +34,19 @@ try {
     # The size is sizeof(SharedFrames) and is asserted by native tests.
     $frameSize = 66355264
     $frames = Join-Path $data 'frames.bin'
+    $stream = $null; $lastError = $null
+    for ($attempt = 0; $attempt -lt 20 -and $null -eq $stream; $attempt++) {
+        try { $stream = [IO.File]::Open($frames, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite) }
+        catch { $lastError = $_.Exception.Message; Start-Sleep -Milliseconds 250 }
+    }
+    if ($null -eq $stream) {
+        throw "Could not open frames.bin. Stop LiteCam output and close Discord/Windows Camera, then retry. $lastError"
+    }
     try {
-        $stream = [IO.File]::Open($frames, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite)
-        try { if ($stream.Length -ne $frameSize) { $stream.SetLength($frameSize) } } finally { $stream.Dispose() }
-    } catch { throw "Could not prepare frames.bin. Close LiteCam and any camera app, then retry. $($_.Exception.Message)" }
+        if ($stream.Length -ne $frameSize) { $stream.SetLength($frameSize) }
+    } catch {
+        throw "Could not prepare frames.bin. Stop LiteCam output and close camera apps, then retry. $($_.Exception.Message)"
+    } finally { $stream.Dispose() }
 
     # Frame Server runs as Local Service / Local System. The LiteCam user gets read/write
     # access to frame data only (no DELETE). Do not grant write access to the DLL or directory.

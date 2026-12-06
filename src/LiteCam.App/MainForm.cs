@@ -90,7 +90,7 @@ internal sealed class MainForm:Form {
   busy=true;installButton.Enabled=false;removeButton.Enabled=false;
   bool installed=false;
   try{
-   if(remove){try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}}
+   try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}
    string sid=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??"";
    string arguments="-NoProfile -ExecutionPolicy Bypass -File \""+script+"\"";
    if(!remove&&sid.Length>0)arguments+=" -UserSid \""+sid+"\"";
