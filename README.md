@@ -41,6 +41,10 @@ The camera writes a bounded two-slot shared frame file. Frame Server maps it rea
 
 Closing the window with **X** hides LiteCam in the notification area and keeps the active source and virtual camera running. **More** > **Minimize to tray** does the same. Double-click the tray icon or choose **Open LiteCam** to restore the window. To fully exit, right-click the tray icon and choose **Exit**; that stops output, saves settings, and removes the virtual camera device. A first-time balloon points to the tray menu.
 
+## Start Menu shortcut
+
+A normal launch creates or refreshes a per-user shortcut named **LiteCam** at `%APPDATA%\Microsoft\Windows\Start Menu\Programs\LiteCam.lnk`, so typing "LiteCam" in the Start menu search finds it. The shortcut points at the running copy and is updated if the app folder moves. UI-smoke and CLI modes do not create it.
+
 ## Camera sources
 
 - **Video file** — decoded through Media Foundation, scaled inside the reader before RGB32 readback, looped, aspect-preserved with letterboxing, and supports 0/90/180/270 rotation and mirror. Unsupported codecs report an error; supported codecs are whatever Media Foundation can decode on the machine (the tested sample is H.264). The default reader path keeps 30 FPS at 480p for ~1% CPU; a 4500×3000 source measured ~27 FPS and 1.1 GB, so 4K files are a known heavy case.
