@@ -20,8 +20,8 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Camera-device path | bridge `LC_PlayDevice` using the LiteCam virtual camera as the input device | Enumerated device, captured **59 frames in 2 s**; real UVC/capture-card input untested |
 | Live source switch while output runs | 1280×720 60 output; started a 4500×3000 H.264 file, then changed the file path through the UI | Pipeline restarted without removing the virtual camera; status returned to 24–30 source FPS, format controls stayed disabled, and `LiteCamProbe` read **30 frames, 0 black** |
 | Update download path | `LiteCam.exe --update-download` against a local GitHub-release mock | Checked v9.9.9, downloaded zip, verified SHA-256, extracted files |
-| Live GitHub update check | 1.0.0 binary `--check-updates` against public `v1.0.1` | Found v1.0.1 and the release asset URLs |
-| Live GitHub update download | 1.0.0 binary `--update-download` | Downloaded the public v1.0.1 asset, verified SHA-256, extracted |
+| Live GitHub update check | 1.0.1 binary `--check-updates` against public `v1.0.2` | Found v1.0.2 and the release asset URLs |
+| Live GitHub update download | 1.0.1 binary `--update-download` | Downloaded the public v1.0.2 asset, verified SHA-256, extracted LiteCam **1.0.2.0** |
 | Update apply helper | `scripts/apply-update.ps1` into a temporary target | Copied v1.0.1, restarted it, and the probe enumerated the camera |
 
 The native test uses `C:\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\media\oobe-intro.mp4` (H.264, 4500×3000, 30 FPS) or `LITECAM_TEST_VIDEO`. It directly loads the source DLL and its COM class (no administrator registration) and confirms the reader receives the published frame, the file loops, Stop clears to black, and a missing file is rejected.
@@ -66,7 +66,7 @@ These remain untested or require a physical device. They are not claimed as pass
 
 1. **Discord call preview / multiple simultaneous consumers.** The virtual camera is installed and `LiteCamProbe.exe` enumerates it and reads frames, but interactive Discord camera selection, call preview, and multiple consumers were not tested.
 2. **A real physical camera/capture-device source.** Media Foundation enumeration, invalid-device rejection, and the capture loop were exercised using the LiteCam virtual camera as the input device (59 frames/2 s); this environment exposed no physical UVC/capture card, so a real device was not tested. Select the device in LiteCam to verify.
-3. **In-place self-overwrite of the running installation.** Update check/download/checksum/extract against public `v1.0.1` and the apply helper into a temporary target were verified. Replacing the currently running install itself was not repeated; the helper restarts a new copy after copying.
+3. **In-place self-overwrite of the running installation.** Update check/download/checksum/extract against public `v1.0.2` and the apply helper into a temporary target were verified. Replacing the currently running install itself was not repeated; the helper restarts a new copy after copying.
 4. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
 5. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
 6. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
