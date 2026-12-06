@@ -11,7 +11,7 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 41/41, core 31/31, UI, browser and VDO checks |
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
-| UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, compact **640×232 client**, `artifacts\ui.png` |
+| UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, compact **480×232 client**, `artifacts\ui.png` |
 | Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 928 frames in 32.6 s; app CPU 0.41%, browser CPU 1.45%; app 64.8 MB, browser peak 450.1 MB; **0 browser processes after Stop** |
 | Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,300 frames; publisher 640×480, not paused; 3.07 Mbps |
 | Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |

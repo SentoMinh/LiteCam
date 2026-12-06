@@ -9,7 +9,7 @@ internal sealed class MainForm:Form {
  readonly ComboBox mode=Choice("Virtual Camera","VRChat OSC"),kind=Choice("Video file","Camera device","VDO.Ninja","Phone video"),profile=Choice("640 × 480 · low load","1280 × 720 · HD","1920 × 1080 · Full HD","3840 × 2160 · 4K · heavy"),fps=Choice("60 FPS","30 FPS","15 FPS"),rotation=Choice("0°","90°","180°","270°");
  readonly TextBox source=new(){Dock=DockStyle.Fill},phone=new(){Dock=DockStyle.Fill},destination=new(){Dock=DockStyle.Fill};
  readonly NumericUpDown listenPort=new(){Minimum=1,Maximum=65535,Value=49983,Width=110},destinationPort=new(){Minimum=1,Maximum=65535,Value=9000,Width=110};
- readonly CheckBox loop=new(){Text="Loop video",AutoSize=true},mirror=new(){Text="Mirror output",AutoSize=true},preview=new(){Text="Preview (uses more resources)",AutoSize=true};
+ readonly CheckBox loop=new(){Text="Loop",AutoSize=true},mirror=new(){Text="Mirror",AutoSize=true},preview=new(){Text="Preview",AutoSize=true};
  readonly Button start=new(){Text="Start camera",AutoSize=true,BackColor=Color.FromArgb(22,112,92),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(14,5,14,5)},browse=new(){Text="Browse…",AutoSize=true};
  readonly Button cameraButton=new(){Text="Camera ▾",AutoSize=true,Padding=new Padding(6,3,6,3)},moreButton=new(){Text="More ▾",AutoSize=true,Padding=new Padding(6,3,6,3)};
  readonly ToolStripMenuItem installItem=new("Install camera"),removeItem=new("Remove camera"),setupLogItem=new("Setup log"),updateItem=new("Check for updates"),cameraStateItem=new(""){Enabled=false};
@@ -26,16 +26,16 @@ internal sealed class MainForm:Form {
  CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,exiting,trayHintShown,pendingModeChange,cameraReady,updateBusy;GitHubUpdate? availableUpdate;string? appliedKey;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
  readonly bool hideOnClose=!Environment.GetCommandLineArgs().Contains("--ui-smoke");
  public MainForm(SettingsStore store){
-  this.store=store;settings=store.Load(out var warning);profile.Width=180;
-  Text="LiteCam";Font=new Font("Segoe UI",9);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(640,232);MinimumSize=new Size(600,232);StartPosition=FormStartPosition.CenterScreen;
+  this.store=store;settings=store.Load(out var warning);profile.Width=170;fps.Width=76;rotation.Width=66;
+  Text="LiteCam";Font=new Font("Segoe UI",9);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(480,232);MinimumSize=new Size(496,271);StartPosition=FormStartPosition.CenterScreen;
   var root=new TableLayoutPanel {Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(12,10,12,10),ColumnCount=1,RowCount=5};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
   for(int i=0;i<5;i++)root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
   var output=Grid();AddRow(output,"Output",mode);root.Controls.Add(output);
-  AddRow(cameraPanel,"Source",kind);var sourceRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,AutoSize=true};sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));sourceRow.Controls.Add(source);sourceRow.Controls.Add(browse);linkLabel=AddRow(cameraPanel,"File / receiver link",sourceRow);
+  AddRow(cameraPanel,"Source",kind);var sourceRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,AutoSize=true};sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));sourceRow.Controls.Add(source);sourceRow.Controls.Add(browse);linkLabel=AddRow(cameraPanel,"File / link",sourceRow);
   var sizes=Flow(profile,fps,rotation);sizes.WrapContents=false;AddRow(cameraPanel,"Output format",sizes);var options=Flow(loop,mirror,preview);options.WrapContents=false;AddRow(cameraPanel,"Options",options);
   AddRow(oscPanel,"iPhone IP",phone);AddRow(oscPanel,"Receive port",listenPort);AddRow(oscPanel,"VRChat IP",destination);AddRow(oscPanel,"OSC port",destinationPort);
   var calibrate=Button("Calibrate neutral",()=>{if(osc==null){status.Text="Start OSC and wait for the phone before calibrating.";return;}osc.Calibrate();Save();status.Text="Neutral expression saved. Relax your face when calibrating.";});
-  var reset=Button("Reset calibration",()=>{settings.Neutral=new float[102];Save();status.Text="Calibration reset.";});AddRow(oscPanel,"Expression baseline",Flow(calibrate,reset));
+  var reset=Button("Reset calibration",()=>{settings.Neutral=new float[102];Save();status.Text="Calibration reset.";});AddRow(oscPanel,"Calibration",Flow(calibrate,reset));
   sourceHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
   sourceHost.Controls.Add(cameraPanel,0,0);root.Controls.Add(sourceHost);
   root.Controls.Add(Flow(start,cameraButton,moreButton));
@@ -43,6 +43,7 @@ internal sealed class MainForm:Form {
   cameraMenu.Items.AddRange(new ToolStripItem[]{cameraStateItem,new ToolStripSeparator(),installItem,removeItem,new ToolStripSeparator(),setupLogItem});
   tips.SetToolTip(profile,"Stop output to change format, FPS or rotation.");tips.SetToolTip(fps,"Stop output to change format, FPS or rotation.");tips.SetToolTip(rotation,"Stop output to change format, FPS or rotation.");
   tips.SetToolTip(metrics,"CPU and working set for LiteCam itself; camera host and browser processes are additional.");
+  tips.SetToolTip(loop,"Restart the video from the beginning when it ends.");tips.SetToolTip(mirror,"Flip the output horizontally.");tips.SetToolTip(preview,"Show a preview and use more CPU and memory.");status.TextChanged+=(_,_)=>tips.SetToolTip(status,status.Text);
   cameraButton.Click+=(_,_)=>cameraMenu.Show(cameraButton,new Point(0,cameraButton.Height));
   var minimizeItem=new ToolStripMenuItem("Minimize to tray");minimizeItem.Click+=(_,_)=>HideToTray();
   var phoneItem=new ToolStripMenuItem("Phone setup");phoneItem.Click+=(_,_)=>ShowHelp();
@@ -69,7 +70,7 @@ internal sealed class MainForm:Form {
   timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;RefreshCameraState();if(cameraReady&&mode.SelectedIndex==0)_=EnsureCameraAsync();if(!Environment.GetCommandLineArgs().Contains("--ui-smoke"))Shown+=(_,_)=>_ = CheckUpdatesAsync(true);
  }
  static ComboBox Choice(params string[] values){var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=140};c.Items.AddRange(values);c.SelectedIndex=0;return c;}
- static TableLayoutPanel Grid(){var g=new TableLayoutPanel{AutoSize=true,Dock=DockStyle.Top,ColumnCount=2,Margin=new Padding(0,1,0,3)};g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,118));g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return g;}
+ static TableLayoutPanel Grid(){var g=new TableLayoutPanel{AutoSize=true,Dock=DockStyle.Top,ColumnCount=2,Margin=new Padding(0,1,0,3)};g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return g;}
  static FlowLayoutPanel Flow(params Control[] controls){var f=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true,Margin=Padding.Empty};foreach(var c in controls){c.Margin=new Padding(0,2,6,3);f.Controls.Add(c);}return f;}
  static Label AddRow(TableLayoutPanel panel,string title,Control control){int row=panel.RowCount++;panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));var label=new Label{Text=title,AutoSize=true,Margin=new Padding(0,5,6,4)};panel.Controls.Add(label,0,row);panel.Controls.Add(control,1,row);return label;}
  static Button Button(string text,Action action){var b=new Button{Text=text,AutoSize=true,Padding=new Padding(5,3,5,3)};b.Click+=(_,_)=>action();return b;}
@@ -79,7 +80,7 @@ internal sealed class MainForm:Form {
  void ShowMode(){
   bool isCamera=mode.SelectedIndex==0;cameraPanel.Visible=isCamera;oscPanel.Visible=!isCamera;
   var active=isCamera?(Control)cameraPanel:oscPanel;if(sourceHost.Controls.Count==0||sourceHost.Controls[0]!=active){sourceHost.Controls.Clear();sourceHost.Controls.Add(active,0,0);}
-  if(linkLabel!=null)linkLabel.Text=kind.Text=="Camera device"?"Camera device":"File / receiver link";
+  if(linkLabel!=null)linkLabel.Text=kind.Text=="Camera device"?"Device":"File / link";
   source.ReadOnly=kind.Text=="Camera device";browse.Text=kind.Text=="Camera device"?"Select camera…":"Browse…";
   browse.Enabled=!busy&&(kind.Text is "Video file" or "Camera device");
   start.Text=controller.IsRunning?"Stop":isCamera?"Start camera":"Start OSC";
