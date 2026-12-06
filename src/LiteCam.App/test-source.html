@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>LiteCam synthetic source test</title>
+<video autoplay muted playsinline></video><script>
+const canvas=document.createElement('canvas');canvas.width=640;canvas.height=480;
+const ctx=canvas.getContext('2d');let n=0;
+setInterval(()=>{ctx.fillStyle=n++%2?'#ff0000':'#00ff00';ctx.fillRect(0,0,640,480);},33);
+document.querySelector('video').srcObject=canvas.captureStream(30);
+</script>

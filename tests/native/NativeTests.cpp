@@ -1,0 +1,249 @@
+// End-to-end native checks that need no administrator rights:
+// the shared frame channel, the bridge producer, and the media source consumer
+// are exercised in one process by loading the DLLs directly.
+#include <windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <filesystem>
+#include <vector>
+#include <chrono>
+#include "Common.h"
+#include "FrameChannel.h"
+#include "Transform.h"
+using Microsoft::WRL::ComPtr;
+
+static int failures = 0;
+static void require(bool ok, const char* name) {
+    std::fprintf(stderr, "%s %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok) ++failures;
+}
+static void requireHr(HRESULT hr, const char* name) {
+    if (FAILED(hr)) std::fprintf(stderr, "  hr=0x%08lx %hs\n", hr, name);
+    require(SUCCEEDED(hr), name);
+}
+
+static std::filesystem::path moduleDirectory() {
+    wchar_t path[32768];
+    DWORD n = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    return std::filesystem::path(std::wstring(path, n)).parent_path();
+}
+
+static HRESULT provisionFrames(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return HRESULT_FROM_WIN32(ec.value());
+    Handle file;
+    auto path = dir / L"frames.bin";
+    file.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.value == INVALID_HANDLE_VALUE) return lastError();
+    LARGE_INTEGER size{};
+    size.QuadPart = sizeof(SharedFrames);
+    if (!SetFilePointerEx(file.value, size, nullptr, FILE_BEGIN)) return lastError();
+    if (!SetEndOfFile(file.value)) return lastError();
+    return S_OK;
+}
+
+static void testChannel(const std::filesystem::path& dir) {
+    FrameChannel writer, reader;
+    requireHr(writer.open(dir, true), "open frame channel for writing");
+    writer.configure(640, 480, 30);
+    std::vector<uint32_t> green(640 * 480, 0xff00ff00u);
+    writer.publish(green.data(), 640, 480);
+    std::vector<uint32_t> out(640 * 480);
+    int w = 0, h = 0;
+    require(writer.copy(out.data(), out.size(), w, h) && w == 640 && h == 480, "writer reads its own frame");
+    require(out[100] == 0xff00ff00u, "channel preserves pixels");
+
+    requireHr(reader.open(dir, false), "open frame channel read-only");
+    int rw = 0, rh = 0, rfps = 0;
+    reader.profile(rw, rh, rfps);
+    require(rw == 640 && rh == 480 && rfps == 30, "profile follows publisher");
+    require(reader.copy(out.data(), out.size(), w, h) && out[100] == 0xff00ff00u, "second mapping sees frame");
+
+    std::vector<uint32_t> red(640 * 480, 0xff0000ffu);
+    writer.publish(red.data(), 640, 480);
+    require(reader.copy(out.data(), out.size(), w, h) && out[100] == 0xff0000ffu, "latest frame replaces previous");
+}
+
+static void testFitFrame() {
+    std::vector<uint32_t> input(64 * 48, 0xff0000ffu); // opaque red in BGRA order
+    std::vector<uint32_t> output(160 * 90);
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 64, 48, 64 * 4, false, 0, false,
+        output.data(), 160, 90), "fitFrame letterboxes");
+    require(output[0] == 0xff000000u, "letterbox is black");
+    require((output[45 * 160 + 80] & 0x00ffffffu) == 0x000000ffu, "fitFrame keeps centre colour");
+}
+
+struct BridgeApi {
+    HMODULE module = nullptr;
+    HRESULT (*open)(int, int, int) = nullptr;
+    HRESULT (*publish)(const void*, int, int, int, int, int, int) = nullptr;
+    HRESULT (*play)(const wchar_t*, int, int, int) = nullptr;
+    HRESULT (*stopPlayer)() = nullptr;
+    HRESULT (*close)() = nullptr;
+    HRESULT (*copyLatest)(void*, int) = nullptr;
+    HRESULT (*status)(int64_t*, int*) = nullptr;
+    bool load() {
+        module = LoadLibraryW(L"LiteCamBridge.dll");
+        if (!module) return false;
+        open = reinterpret_cast<decltype(open)>(GetProcAddress(module, "LC_Open"));
+        publish = reinterpret_cast<decltype(publish)>(GetProcAddress(module, "LC_Publish"));
+        play = reinterpret_cast<decltype(play)>(GetProcAddress(module, "LC_Play"));
+        stopPlayer = reinterpret_cast<decltype(stopPlayer)>(GetProcAddress(module, "LC_StopPlayer"));
+        close = reinterpret_cast<decltype(close)>(GetProcAddress(module, "LC_Close"));
+        copyLatest = reinterpret_cast<decltype(copyLatest)>(GetProcAddress(module, "LC_CopyLatest"));
+        status = reinterpret_cast<decltype(status)>(GetProcAddress(module, "LC_Status"));
+        return open && publish && play && stopPlayer && close && copyLatest && status;
+    }
+    ~BridgeApi() { if (module) FreeLibrary(module); }
+};
+
+static bool allBlack(const std::vector<uint32_t>& pixels) {
+    for (uint32_t p : pixels) if (p & 0x00ffffffu) return false;
+    return true;
+}
+
+static std::filesystem::path findTestVideo() {
+    wchar_t value[32768];
+    DWORD n = GetEnvironmentVariableW(L"LITECAM_TEST_VIDEO", value, static_cast<DWORD>(std::size(value)));
+    if (n && n < std::size(value)) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(value, ec)) return value;
+    }
+    // Windows 11 ships this 4-second H.264 sample; it exercises a real decoder,
+    // hardware path and loop seeking rather than a synthetic container.
+    const wchar_t* candidates[] = {
+        L"C:\\Windows\\SystemApps\\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\\media\\oobe-intro.mp4",
+    };
+    std::error_code ec;
+    for (auto candidate : candidates)
+        if (std::filesystem::is_regular_file(candidate, ec)) return candidate;
+    return {};
+}
+
+static void readSourceFrame() {
+    HMODULE sourceModule = LoadLibraryW(L"LiteCamSource.dll");
+    require(sourceModule != nullptr, "load LiteCamSource.dll directly");
+    if (!sourceModule) return;
+    require(GetProcAddress(sourceModule, "DllRegisterServer") != nullptr, "source exports DllRegisterServer");
+    require(GetProcAddress(sourceModule, "DllUnregisterServer") != nullptr, "source exports DllUnregisterServer");
+    auto getClass = reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
+        GetProcAddress(sourceModule, "DllGetClassObject"));
+    require(getClass != nullptr, "source exports DllGetClassObject");
+    if (!getClass) { FreeLibrary(sourceModule); return; }
+    HRESULT hr = E_FAIL;
+    {
+        ComPtr<IClassFactory> factory;
+        hr = getClass(LiteCamClsid, IID_PPV_ARGS(&factory));
+        ComPtr<IMFActivate> activate;
+        if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate));
+        ComPtr<IMFMediaSource> source;
+        if (SUCCEEDED(hr)) hr = activate->ActivateObject(IID_PPV_ARGS(&source));
+        ComPtr<IMFSourceReader> reader;
+        if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromMediaSource(source.Get(), nullptr, &reader);
+        ComPtr<IMFMediaType> type;
+        if (SUCCEEDED(hr)) hr = MFCreateMediaType(&type);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        if (SUCCEEDED(hr)) hr = reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, type.Get());
+        requireHr(hr, "activate media source and negotiate RGB32");
+        if (SUCCEEDED(hr)) {
+            bool found = false;
+            auto end = GetTickCount64() + 3000;
+            int attempts = 0;
+            while (!found && GetTickCount64() < end) {
+                DWORD flags = 0;
+                ComPtr<IMFSample> sample;
+                hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, nullptr, &sample);
+                ++attempts;
+                if (FAILED(hr)) { std::fprintf(stderr, "  ReadSample hr=0x%08lx\n", hr); break; }
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { std::fprintf(stderr, "  end of stream\n"); break; }
+                if (!sample) continue;
+                ComPtr<IMFMediaBuffer> buffer;
+                if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
+                BYTE* data = nullptr; DWORD size = 0;
+                if (FAILED(buffer->Lock(&data, nullptr, &size))) continue;
+                if (size >= 640 * 480 * 4) {
+                    const BYTE* centre = data + (240 * 640 + 320) * 4;
+                    found = centre[2] == 0x0a && centre[1] == 0xc8 && centre[0] == 0x1e;
+                    if (!found && attempts <= 3)
+                        std::fprintf(stderr, "  frame size=%lu centre=%02x%02x%02x%02x flags=%lu\n",
+                            size, centre[0], centre[1], centre[2], centre[3], flags);
+                }
+                buffer->Unlock();
+            }
+            require(found, "source reader receives published frame");
+        }
+        if (source) source->Shutdown();
+        reader.Reset();
+        activate.Reset();
+        source.Reset();
+        factory.Reset();
+    }
+    FreeLibrary(sourceModule);
+}
+
+int wmain() {
+    std::fprintf(stderr, "stage: start\n");
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || FAILED(MFStartup(MF_VERSION))) {
+        std::fprintf(stderr, "FAIL initialise Media Foundation\n");
+        return 1;
+    }
+    auto dir = moduleDirectory();
+    std::fwprintf(stderr, L"stage: module dir %ls\n", dir.c_str());
+    _wputenv_s(L"LITECAM_FRAMES_DIR", dir.c_str());
+    _wputenv_s(L"LITECAM_NO_VCAM", L"1");
+    requireHr(provisionFrames(dir), "provision frames.bin beside source DLL");
+
+    testChannel(dir);
+    testFitFrame();
+    std::fprintf(stderr, "stage: bridge\n");
+
+    BridgeApi api;
+    bool loaded = api.load();
+    require(loaded, "load LiteCamBridge.dll exports");
+    if (loaded) {
+        requireHr(api.open(640, 480, 30), "open bridge 640x480x30");
+        std::vector<uint32_t> rgba(640 * 480, 0);
+        for (auto& p : rgba) p = 0xff1ec80au; // memory bytes R=10, G=200, B=30, A=255
+        requireHr(api.publish(rgba.data(), 640, 480, 640 * 4, 1, 0, 0), "publish browser-style RGBA frame");
+        std::vector<uint32_t> copied(640 * 480);
+        requireHr(api.copyLatest(copied.data(), static_cast<int>(copied.size() * 4)), "copy latest frame for preview");
+        require(!allBlack(copied), "preview is not black");
+        std::fprintf(stderr, "stage: source reader\n");
+        readSourceFrame();
+
+        auto video = findTestVideo();
+        require(!video.empty(), "find a real H.264 sample video");
+        if (!video.empty()) {
+            std::fwprintf(stderr, L"stage: play %ls\n", video.c_str());
+            requireHr(api.play(video.c_str(), 1, 0, 0), "open video player");
+            std::this_thread::sleep_for(std::chrono::milliseconds(5200));
+            int64_t frames = 0; int state = 0;
+            api.status(&frames, &state);
+            require(frames >= 80, "video loops and publishes frames");
+            require(state == 1 || state == 2, "player reports running or ended");
+        }
+        requireHr(api.stopPlayer(), "stop video player");
+        requireHr(api.copyLatest(copied.data(), static_cast<int>(copied.size() * 4)), "copy after stop");
+        require(allBlack(copied), "stop clears the last frame");
+        int64_t stoppedFrames = 0; int stoppedState = -1;
+        api.status(&stoppedFrames, &stoppedState);
+        require(stoppedState == 0, "player reports stopped");
+        requireHr(api.close(), "close bridge");
+        require(FAILED(api.play(L"Z:\\definitely-missing.mp4", 0, 0, 0)), "reject missing video file");
+    }
+
+    std::error_code ignored;
+    std::filesystem::remove(dir / L"litecam-native-test.mp4", ignored);
+    MFShutdown();
+    CoUninitialize();
+    if (failures) { std::printf("%d native checks failed\n", failures); return 1; }
+    std::printf("All native checks passed\n");
+    return 0;
+}

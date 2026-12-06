@@ -1,0 +1,42 @@
+#Requires -RunAsAdministrator
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+$source = Join-Path $root 'LiteCamSource.dll'
+if (!(Test-Path -LiteralPath $source)) { throw "LiteCamSource.dll is missing beside this package. Use the packaged LiteCam build." }
+$data = Join-Path $env:ProgramData 'LiteCam'
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+$target = Join-Path $data 'LiteCamSource.dll'
+
+# Replace a previous copy. Frame Server may still hold it if a consumer is open.
+$regsvr = Join-Path $env:WINDIR 'System32\regsvr32.exe'
+if (Test-Path -LiteralPath $target) {
+    & $regsvr /s /u $target 2>$null | Out-Null
+}
+Copy-Item -LiteralPath $source -Destination $target -Force
+
+# Source.dll maps this file read-only in Frame Server (session 0); LiteCam writes frames here.
+# The size is sizeof(SharedFrames) and is asserted in NativeTests.cpp.
+$frameSize = 7372864
+$frames = Join-Path $data 'frames.bin'
+$stream = [IO.File]::Open($frames, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite)
+try {
+    if ($stream.Length -ne $frameSize) { $stream.SetLength($frameSize) }
+} finally { $stream.Dispose() }
+
+# Frame Server runs as Local Service / Local System. Users need modify access to frames.bin so
+# LiteCam can publish. Do not grant write access to the DLL or the directory.
+& icacls $data /inheritance:r `
+    /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' '*S-1-5-19:(OI)(CI)RX' | Out-Null
+if ($LASTEXITCODE) { throw "Could not restrict camera data permissions (icacls exit $LASTEXITCODE)." }
+& icacls $frames /grant:r '*S-1-5-32-545:M' '*S-1-5-19:R' '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+if ($LASTEXITCODE) { throw "Could not set frame file permissions (icacls exit $LASTEXITCODE)." }
+
+& $regsvr /s $target
+if ($LASTEXITCODE -ne 0) { throw "Camera source registration failed (regsvr32 exit $LASTEXITCODE)." }
+
+$log = Join-Path $data 'install.log'
+"Installed LiteCam camera source at $(Get-Date -Format o)`r`nSource: $target`r`nData: $frames`r`n" |
+    Out-File -LiteralPath $log -Encoding utf8 -Append
+Write-Host "LiteCam camera source installed. Start LiteCam and press Start camera to make it visible."

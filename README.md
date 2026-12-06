@@ -1,0 +1,86 @@
+# LiteCam for Windows
+
+LiteCam is a small Windows 11 app with one output switch:
+
+- **Virtual camera** — serves a local video file, a VDO.Ninja receiver, or phone video to Discord and other Windows camera consumers.
+- **VRChat OSC** — receives iFacialMocap expressions from an iPhone and sends VRChat's native `/tracking/face/v1` OSC blob.
+
+Exactly one pipeline runs at a time. Switching stops the old pipeline and releases its browser/decoder/camera resources before the next starts. The app remembers separate camera and OSC settings.
+
+## Requirements
+
+- Windows 11 x64 (build 22000 or later for the virtual-camera API).
+- .NET 10 SDK and Visual Studio 2022 C++ Build Tools only when building from source.
+- WebView2 Runtime for VDO.Ninja mode. It is present with Microsoft Edge on Windows 11; the packaged app is self-contained for .NET.
+- An iPhone with TrueDepth and iFacialMocap for OSC mode.
+- Administrator approval for the one-time **Install camera** action. The camera source must be registered under `HKLM` because Windows Frame Server runs in another session.
+
+## Package
+
+```
+dotnet build src/LiteCam.App/LiteCam.App.csproj -c Release
+./scripts/build-native.ps1
+./scripts/package.ps1
+```
+
+The result is `dist\LiteCam\LiteCam.exe` and `dist\LiteCam-win-x64.zip`. The package contains the self-contained .NET app, the native bridge/source DLLs, install/remove scripts, and this documentation.
+
+Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native build. The packaged UI smoke starts the app off-screen and writes `artifacts\ui.png`.
+
+## First run
+
+1. Start `LiteCam.exe`.
+2. Press **Install camera** and approve the UAC prompt once. This copies `LiteCamSource.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts write access to `frames.bin`, and registers the COM media source. It does not touch OBS or any other camera.
+3. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
+4. In Discord (or another camera consumer), select **LiteCam Windows Virtual Camera**. The virtual camera exists while LiteCam is running; Stop removes it and consumers get a clean stream end. A still-open consumer receives black after the source-loss timeout.
+5. To remove it later, press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
+
+The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.
+
+## Camera sources
+
+- **Video file** — decoded through Media Foundation, scaled inside the reader before RGB32 readback, looped, aspect-preserved with letterboxing, and supports 0/90/180/270 rotation and mirror. Unsupported codecs report an error; supported codecs are whatever Media Foundation can decode on the machine (the tested sample is H.264). The default reader path keeps 30 FPS at 480p for ~1% CPU; a 4500×3000 source measured ~27 FPS and 1.1 GB, so 4K files are a known heavy case.
+- **VDO.Ninja / Phone video** — loads the receiver page in an isolated, muted, no-host-object WebView2. Only HTTPS `vdo.ninja`/`www.vdo.ninja` **view** links (not publishing links) are accepted. Remote content cannot call native functions. Raw RGBA frames travel through one bounded shared buffer with one in-flight frame.
+- The app never opens a physical camera for VDO.Ninja and does not request microphone access.
+
+Output profiles are 640×480 or 1280×720, at 30 or 15 FPS. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder.
+
+## VRChat OSC
+
+1. Install iFacialMocap on the iPhone and put the phone on the same reachable Wi-Fi network.
+2. Select **VRChat OSC** in LiteCam, enter the iPhone's IPv4 address, a local receive port (default 49983), and VRChat's OSC destination (default `127.0.0.1:9000`).
+3. In iFacialMocap, set the destination to this PC's address and the receive port above. Allow local-network access.
+4. Enable OSC in VRChat and use an avatar with Face Tracking / Use All Tracking Keys.
+5. Press **Start OSC**. The receiver accepts only the configured phone address and drops malformed/non-finite packets. It sends at most 30 updates per second, clamps values, sends neutral after one second of phone silence, and sends neutral again on Stop before closing the socket. No OSC sends continue in camera mode.
+
+**Calibrate neutral** records the current expression as a baseline; **Reset calibration** restores the natural value. The app does not run a face-estimation model: it maps the phone's ARKit expressions to VRChat Unified Expressions and leaves unsupported keys at zero. Legacy avatar parameter mappings are not automatically compatible; VRCFaceTracking is a separate workflow.
+
+A headset that hides your upper face prevents reliable iPhone ARKit tracking. Publishing VDO.Ninja video and ARKit tracking simultaneously on one iPhone is not promised; you may need to switch the phone's foreground app.
+
+## Security and privacy
+
+- Full VDO.Ninja URLs may include access tokens and are not written to logs.
+- The browser page has WebView2 host objects disabled, permissions denied, downloads and popups blocked, and navigation restricted to the allow-listed receiver host.
+- The camera source is a normal user-level COM media source, not a kernel driver. Installer ACLs allow users to write only the frame data, not the DLL or installation directory.
+- The phone receiver binds only in OSC mode and filters by the configured sender address.
+
+## Verification
+
+See `docs/verification.md` for the commands, measured numbers, and the explicitly untested physical-device / installed-consumer items.
+
+## Build and test
+
+```
+dotnet run --project tests/LiteCam.Tests -c Release
+./scripts/build-native.ps1
+./build/LiteCamNativeTests.exe
+dotnet run --project src/LiteCam.App -c Release -- --ui-smoke
+./scripts/benchmark.ps1 -Seconds 30
+./scripts/smoke.ps1
+```
+
+`scripts/smoke.ps1` runs native, core, UI, synthetic WebView2, and synthetic VDO.Ninja checks. It does not install the camera or require elevation. Camera consumer tests (`build\LiteCamProbe.exe`) require the camera to be installed and will report `ERROR_NOT_FOUND` before installation.
+
+## Limitations
+
+No public code signing, recording, scene composition, cloud relay, iOS app, or built-in face-estimation model. This first release does not run both outputs simultaneously.

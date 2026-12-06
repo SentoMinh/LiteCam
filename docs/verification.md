@@ -1,0 +1,61 @@
+# LiteCam verification
+
+Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022 C++ toolchain, on a desktop with NVIDIA RTX 3080 and AMD graphics plus virtual display adapters. All timings are short engineering runs, not a 30-minute soak.
+
+## Automated checks
+
+| Check | Command | Result |
+|---|---|---|
+| Core logic and real UDP | `dotnet run --project tests/LiteCam.Tests -c Release` | **27/27 PASS** |
+| Native channel, bridge, source reader, file loop, stop-to-black | `build\LiteCamNativeTests.exe` | **32/32 PASS** |
+| Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
+| Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
+| UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
+| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 928 frames in 33.0 s; app CPU 0.35%, browser CPU 1.12%; app 65.6 MB, browser peak 457.5 MB; **0 browser processes after Stop** |
+| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,292 frames; publisher 640×480, not paused; 3.05 Mbps |
+| Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |
+
+The native test uses `C:\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\media\oobe-intro.mp4` (H.264, 4500×3000, 30 FPS) or `LITECAM_TEST_VIDEO`. It directly loads the source DLL and its COM class (no administrator registration) and confirms the reader receives the published frame, the file loops, Stop clears to black, and a missing file is rejected.
+
+## Native file pipeline measurements
+
+Command: `.\scripts\benchmark.ps1 -Seconds 15 -Video <file>`. Numbers are the app process only; the virtual-camera host/consumer is a separate process. Preview reads one frame per second.
+
+| Source | Frames / 15 s | Rate | App CPU | App memory during | App memory after Stop |
+|---|---|---|---|---|---|
+| 480×840 H.264 30 FPS | 451 | 29.4 FPS | 1.07% | 99 MB | 46 MB |
+| 1920×1080 H.264 60 FPS | 448 | 29.4 FPS (capped to 30) | 2.65% | 192 MB | 46 MB |
+| 4500×3000 H.264 30 FPS | 412 | 26.9 FPS | 24.4% | 1,119 MB | 47 MB |
+
+The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K case is **not** within the supplied budget; it is reported honestly as a heavy-source limitation.
+
+Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and 1080p because each frame copied through a staging surface. It was removed from the default path in favor of Media Foundation CPU decode, which held 29–30 FPS with the CPU/memory numbers above. The trade-off is higher CPU on very large frames.
+
+## Security and behavior checks
+
+- Core tests reject `file:`, look-alike hosts, non-443 ports, userinfo, and publishing links; they accept only HTTPS VDO.Ninja receiver links.
+- Receiver datagrams over 16 KB are dropped; non-finite and malformed values are rejected; valid values clamp to 0–1.
+- The OSC test sends a real UDP datagram, receives the exact `/tracking/face/v1` blob, observes neutral after phone silence, and observes silence after Stop.
+- The browser is created with host objects disabled, permissions denied, downloads/popups blocked, and navigation restricted to the receiver host. Frames are one bounded shared buffer with one in-flight frame and an acknowledgement before reuse.
+- The source/staging DLL exports `DllRegisterServer`/`DllUnregisterServer`; the installer script creates the fixed-size `frames.bin` (7,372,864 bytes), grants users write access only to that file, and grants Frame Server read access.
+
+## Not verified in this session
+
+These require actions this agent could not perform without user elevation or a physical device. They are not claimed as passing:
+
+1. **Installed virtual camera and consumer enumeration.** The process is not elevated, so `regsvr32`/HKLM registration and `MFCreateVirtualCamera` were not run. The app exposes **Install camera** with a normal UAC prompt; after installation, run `build\LiteCamProbe.exe` and select LiteCam in Discord. The probe reports `ERROR_NOT_FOUND` before installation by design.
+2. **Discord call preview / multiple simultaneous consumers.** Requires the installed camera and interactive Discord.
+3. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
+4. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
+5. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
+6. **Five-minute per-mode and 30-minute stability runs.** Current runs are 15–45 seconds.
+7. **VR headset eye/lower-face tracking.** Explicitly outside this iPhone ARKit route.
+
+## Commands after installing the camera (user)
+
+```
+build\LiteCamProbe.exe 5     # enumerate LiteCam and read 5 seconds of RGB frames
+dist\LiteCam\LiteCam.exe       # Install camera once, then Start camera
+```
+
+If Discord or another consumer shows no video, verify the camera exists in Windows Settings > Bluetooth & devices > Cameras, confirm LiteCam is running, and check that only one output mode is active.

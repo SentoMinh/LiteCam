@@ -1,0 +1,424 @@
+// LiteCam bridge: producer side of the shared frame channel and the native video reader.
+// The media source DLL only reads this channel; all source lifetimes are owned here.
+#include "Common.h"
+#include "FrameChannel.h"
+#include "Transform.h"
+#include <mfreadwrite.h>
+#include <timeapi.h>
+#include <atomic>
+#include <filesystem>
+#include <future>
+#include <string>
+#include <thread>
+
+#define LC_EXPORT extern "C" __declspec(dllexport)
+
+namespace {
+struct State {
+    std::mutex mutex;
+    FrameChannel channel;
+    int width = 0, height = 0, fps = 0;
+    bool open = false;
+    bool mfStarted = false;
+    ComPtr<IMFVirtualCamera> camera;
+    std::vector<uint32_t> fitted;
+    std::atomic<int64_t> frames{0};
+    std::atomic<int> playerState{0};
+    std::thread player;
+    HANDLE stopEvent = nullptr;
+};
+State state;
+
+std::filesystem::path dataDirectory() {
+    wchar_t buffer[32768];
+    DWORD n = GetEnvironmentVariableW(L"LITECAM_FRAMES_DIR", buffer, static_cast<DWORD>(std::size(buffer)));
+    if (n && n < std::size(buffer)) return std::filesystem::path(std::wstring(buffer, n));
+    n = GetEnvironmentVariableW(L"ProgramData", buffer, static_cast<DWORD>(std::size(buffer)));
+    if (!n || n >= std::size(buffer)) return {};
+    return std::filesystem::path(std::wstring(buffer, n)) / L"LiteCam";
+}
+
+bool skipVirtualCamera() {
+    wchar_t buffer[8];
+    return GetEnvironmentVariableW(L"LITECAM_NO_VCAM", buffer, static_cast<DWORD>(std::size(buffer))) != 0;
+}
+
+void publishLocked(const uint32_t* pixels) {
+    if (state.open) {
+        state.channel.publish(pixels, state.width, state.height);
+        state.frames.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void publishBlackLocked() {
+    if (!state.open) return;
+    std::fill_n(state.fitted.data(), size_t(state.width) * state.height, 0xff000000u);
+    publishLocked(state.fitted.data());
+}
+
+void stopPlayerThread() {
+    if (state.stopEvent) SetEvent(state.stopEvent);
+    if (state.player.joinable()) state.player.join();
+}
+
+void closeLocked() {
+    state.channel.clear();
+    state.channel.close();
+    if (state.camera) {
+        state.camera->Remove();
+        state.camera.Reset();
+    }
+    state.open = false;
+    state.width = state.height = state.fps = 0;
+    state.fitted.clear();
+    state.frames.store(0);
+    state.playerState.store(0);
+}
+
+HRESULT configureReader(IMFSourceReader* reader, int outputWidth, int outputHeight, int rotation,
+                        UINT32& width, UINT32& height, UINT32& fpsNumerator, UINT32& fpsDenominator) {
+    LC_TRY(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE));
+    LC_TRY(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE));
+    ComPtr<IMFMediaType> native;
+    HRESULT hr = reader->GetNativeMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &native);
+    if (FAILED(hr)) LC_TRY(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &native));
+    UINT32 nativeWidth = 0, nativeHeight = 0;
+    if (FAILED(MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &nativeWidth, &nativeHeight)) || !nativeWidth || !nativeHeight)
+        return MF_E_INVALIDMEDIATYPE;
+    if (FAILED(MFGetAttributeRatio(native.Get(), MF_MT_FRAME_RATE, &fpsNumerator, &fpsDenominator)) || !fpsNumerator || !fpsDenominator) {
+        fpsNumerator = 30;
+        fpsDenominator = 1;
+    }
+    // Scale inside the rotated output bounds before RGB32 readback. Decoding a 4K phone/file
+    // into a 480p camera otherwise allocates tens of megabytes per frame for no visible gain.
+    int boundWidth = (rotation == 90 || rotation == 270) ? outputHeight : outputWidth;
+    int boundHeight = (rotation == 90 || rotation == 270) ? outputWidth : outputHeight;
+    int scaledWidth = static_cast<int>(nativeWidth), scaledHeight = static_cast<int>(nativeHeight);
+    if (scaledWidth > boundWidth || scaledHeight > boundHeight) {
+        if (static_cast<long long>(nativeWidth) * boundHeight > static_cast<long long>(nativeHeight) * boundWidth) {
+            scaledWidth = boundWidth;
+            scaledHeight = std::max(1, static_cast<int>(static_cast<long long>(nativeHeight) * boundWidth / nativeWidth));
+        } else {
+            scaledHeight = boundHeight;
+            scaledWidth = std::max(1, static_cast<int>(static_cast<long long>(nativeWidth) * boundHeight / nativeHeight));
+        }
+    }
+    scaledWidth &= ~1;
+    scaledHeight &= ~1;
+    if (scaledWidth < 2) scaledWidth = 2;
+    if (scaledHeight < 2) scaledHeight = 2;
+    ComPtr<IMFMediaType> output;
+    LC_TRY(MFCreateMediaType(&output));
+    LC_TRY(output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+    LC_TRY(output->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
+    LC_TRY(output->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
+    LC_TRY(MFSetAttributeSize(output.Get(), MF_MT_FRAME_SIZE, scaledWidth, scaledHeight));
+    LC_TRY(MFSetAttributeRatio(output.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
+    LC_TRY(output->SetUINT32(MF_MT_DEFAULT_STRIDE, scaledWidth * 4));
+    hr = reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, output.Get());
+    if (FAILED(hr)) {
+        // Some decoders cannot scale in the reader. Fall back to native pixels; fitFrame still works.
+        LC_TRY(MFCreateMediaType(&output));
+        LC_TRY(output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
+        LC_TRY(output->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
+        LC_TRY(MFSetAttributeSize(output.Get(), MF_MT_FRAME_SIZE, nativeWidth, nativeHeight));
+        LC_TRY(output->SetUINT32(MF_MT_DEFAULT_STRIDE, nativeWidth * 4));
+        LC_TRY(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, output.Get()));
+    }
+    ComPtr<IMFMediaType> current;
+    LC_TRY(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &current));
+    LC_TRY(MFGetAttributeSize(current.Get(), MF_MT_FRAME_SIZE, &width, &height));
+    return (width && height) ? S_OK : MF_E_INVALIDMEDIATYPE;
+}
+
+void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int outWidth, int outHeight, int outFps,
+                std::promise<HRESULT> ready) {
+    HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool timerRaised = timeBeginPeriod(1) == TIMERR_NOERROR;
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    HANDLE precisionTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    auto paceWait = [&](ULONGLONG milliseconds) -> bool {
+        if (precisionTimer) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(std::max<ULONGLONG>(1, milliseconds) * 10000);
+            if (SetWaitableTimer(precisionTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                HANDLE handles[2] = {state.stopEvent, precisionTimer};
+                DWORD result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                return result != WAIT_OBJECT_0; // false when stop won
+            }
+        }
+        return WaitForSingleObject(state.stopEvent, static_cast<DWORD>(std::min<ULONGLONG>(milliseconds, 1000))) != WAIT_OBJECT_0;
+    };
+    ComPtr<IMFSourceReader> reader;
+    UINT32 sourceWidth = 0, sourceHeight = 0, fpsNumerator = 30, fpsDenominator = 1;
+    ComPtr<IMFAttributes> attrs;
+    HRESULT hr = MFCreateAttributes(&attrs, 3);
+    if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+    if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    // Ruling: the D3D11 manager path read frames back through a staging copy that
+    // measured ~18-20 FPS here. Media Foundation's CPU decode holds 30 FPS at 480p
+    // for under 1% CPU; keep the reliable cadence and document the 4K limit.
+    if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &reader);
+    if (SUCCEEDED(hr)) hr = configureReader(reader.Get(), outWidth, outHeight, rotation, sourceWidth, sourceHeight, fpsNumerator, fpsDenominator);
+    if (FAILED(hr)) {
+        state.playerState.store(hr);
+        ready.set_value(hr);
+        if (SUCCEEDED(com)) CoUninitialize();
+        return;
+    }
+    std::vector<uint32_t> local(static_cast<size_t>(outWidth) * outHeight);
+    state.playerState.store(1);
+    ready.set_value(S_OK);
+
+    int sourceFps = std::max(1, static_cast<int>((fpsNumerator + fpsDenominator / 2) / fpsDenominator));
+    int paceFps = std::min(sourceFps, outFps);
+    const ULONGLONG frameMs = 1000ull / std::max(1, paceFps);
+    ULONGLONG nextWall = 0;
+    for (;;) {
+        if (WaitForSingleObject(state.stopEvent, 0) == WAIT_OBJECT_0) break;
+        DWORD flags = 0;
+        ComPtr<IMFSample> sample;
+        hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, nullptr, &sample);
+        if (FAILED(hr)) { state.playerState.store(hr); break; }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+            if (loop) {
+                PROPVARIANT position{};
+                position.vt = VT_I8;
+                position.hVal.QuadPart = 0;
+                hr = reader->SetCurrentPosition(GUID_NULL, position);
+                if (FAILED(hr)) { state.playerState.store(hr); break; }
+                nextWall = 0;
+                continue;
+            }
+            std::lock_guard lock(state.mutex);
+            publishBlackLocked();
+            state.playerState.store(2);
+            break;
+        }
+        if (!sample) continue;
+        // Sample timestamps can arrive in decoder order (B-frames), so pace by the
+        // negotiated source frame rate instead of trusting each timestamp.
+        ULONGLONG now = GetTickCount64();
+        if (nextWall && now + 2 < nextWall) {
+            ULONGLONG wait = std::min<ULONGLONG>(nextWall - now, 1000);
+            if (!paceWait(wait)) break;
+            now = GetTickCount64();
+            if (now + 2 < nextWall) continue;
+        }
+
+        ComPtr<IMFMediaBuffer> buffer;
+        if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
+        ComPtr<IMF2DBuffer> twoD;
+        BYTE* line = nullptr;
+        BYTE* base = nullptr;
+        LONG pitch = static_cast<LONG>(sourceWidth) * 4;
+        DWORD length = 0;
+        bool locked2D = false;
+        if (SUCCEEDED(buffer.As(&twoD)) && SUCCEEDED(twoD->Lock2D(&line, &pitch))) {
+            base = line;
+            locked2D = true;
+        } else if (FAILED(buffer->Lock(&base, nullptr, &length))) {
+            continue;
+        } else {
+            line = base;
+        }
+        if (std::abs(static_cast<long long>(pitch)) < 4ll * sourceWidth) {
+            if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
+            continue;
+        }
+        hr = fitFrame(line, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight), pitch, false, rotation, mirror,
+            local.data(), outWidth, outHeight);
+        if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
+        if (FAILED(hr)) { state.playerState.store(hr); break; }
+        {
+            std::lock_guard lock(state.mutex);
+            if (!state.open) break;
+            state.channel.publish(local.data(), outWidth, outHeight);
+            state.frames.fetch_add(1, std::memory_order_relaxed);
+        }
+        nextWall = now + frameMs;
+    }
+    if (state.playerState.load() == 1) state.playerState.store(0);
+    if (precisionTimer) CloseHandle(precisionTimer);
+    if (timerRaised) timeEndPeriod(1);
+    if (SUCCEEDED(com)) CoUninitialize();
+}
+
+HRESULT stopPlayer() {
+    stopPlayerThread();
+    std::lock_guard lock(state.mutex);
+    state.playerState.store(0);
+    publishBlackLocked();
+    return S_OK;
+}
+} // namespace
+
+LC_EXPORT HRESULT LC_Open(int width, int height, int fps) {
+    if (!validProfile(width, height, fps)) return E_INVALIDARG;
+    {
+        std::lock_guard lock(state.mutex);
+        if (state.open) return (state.width == width && state.height == height && state.fps == fps) ? S_OK : E_UNEXPECTED;
+    }
+    HANDLE com = nullptr;
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    HRESULT mf = MFStartup(MF_VERSION);
+    if (FAILED(mf)) {
+        if (com) CoUninitialize();
+        return mf;
+    }
+    HRESULT hr = S_OK;
+    {
+        std::lock_guard lock(state.mutex);
+        if (state.open) {
+            hr = (state.width == width && state.height == height && state.fps == fps) ? S_OK : E_UNEXPECTED;
+        } else {
+            auto directory = dataDirectory();
+            if (directory.empty()) hr = E_UNEXPECTED;
+            if (SUCCEEDED(hr)) hr = state.channel.open(directory, true);
+            if (SUCCEEDED(hr)) {
+                state.width = width;
+                state.height = height;
+                state.fps = fps;
+                try { state.fitted.assign(size_t(width) * height, 0xff000000u); }
+                catch (...) { hr = E_OUTOFMEMORY; }
+                if (SUCCEEDED(hr)) {
+                    state.channel.configure(width, height, fps);
+                    state.open = true;
+                    state.frames.store(0);
+                    state.playerState.store(0);
+                    publishBlackLocked();
+                }
+            }
+            if (SUCCEEDED(hr) && !skipVirtualCamera()) {
+                ComPtr<IMFVirtualCamera> camera;
+                hr = MFCreateVirtualCamera(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session,
+                    MFVirtualCameraAccess_CurrentUser, L"LiteCam", LiteCamId, nullptr, 0, &camera);
+                if (SUCCEEDED(hr)) hr = camera->Start(nullptr);
+                if (SUCCEEDED(hr)) state.camera = camera;
+            }
+            if (FAILED(hr)) closeLocked();
+        }
+        if (FAILED(hr)) {
+            state.playerState.store(hr);
+        } else {
+            state.mfStarted = true;
+        }
+    }
+    if (FAILED(hr)) {
+        MFShutdown();
+        if (com) CoUninitialize();
+    }
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_Publish(const void* pixels, int width, int height, int stride, int rgba, int rotation, int mirror) {
+    if (!pixels || width <= 0 || height <= 0 || width > 16384 || height > 16384) return E_INVALIDARG;
+    if (stride == 0) stride = width * 4;
+    if (std::abs(static_cast<long long>(stride)) < 4ll * width) return E_INVALIDARG;
+    std::lock_guard lock(state.mutex);
+    if (!state.open) return E_UNEXPECTED;
+    HRESULT hr = fitFrame(static_cast<const BYTE*>(pixels), width, height, stride, rgba != 0, rotation, mirror != 0,
+        state.fitted.data(), state.width, state.height);
+    if (SUCCEEDED(hr)) publishLocked(state.fitted.data());
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_Play(const wchar_t* path, int loop, int rotation, int mirror) {
+    if (!path || !*path || !validRotation(rotation)) return E_INVALIDARG;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    int width, height, fps;
+    {
+        std::lock_guard lock(state.mutex);
+        if (!state.open) return E_UNEXPECTED;
+        width = state.width; height = state.height; fps = state.fps;
+    }
+    if (state.player.joinable() || state.stopEvent) {
+        SetEvent(state.stopEvent);
+        if (state.player.joinable()) state.player.join();
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+    }
+    state.stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!state.stopEvent) return lastError();
+    std::promise<HRESULT> promise;
+    auto result = promise.get_future();
+    state.playerState.store(1);
+    try {
+        state.player = std::thread(playerLoop, std::wstring(path), loop != 0, rotation, mirror != 0, width, height, fps,
+            std::move(promise));
+    } catch (...) {
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+        state.playerState.store(E_OUTOFMEMORY);
+        return E_OUTOFMEMORY;
+    }
+    HRESULT hr = result.get();
+    if (FAILED(hr)) {
+        if (state.player.joinable()) state.player.join();
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+        state.playerState.store(hr);
+    }
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_StopPlayer() {
+    HRESULT hr = stopPlayer();
+    if (state.stopEvent) {
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+    }
+    return hr;
+}
+
+LC_EXPORT HRESULT LC_CopyLatest(void* destination, int capacityBytes) {
+    if (!destination || capacityBytes <= 0) return E_INVALIDARG;
+    std::lock_guard lock(state.mutex);
+    if (!state.open || capacityBytes < state.width * state.height * 4) return E_INVALIDARG;
+    std::vector<uint32_t> frame;
+    try { frame.resize(size_t(state.width) * state.height); }
+    catch (...) { return E_OUTOFMEMORY; }
+    int width = 0, height = 0;
+    if (state.channel.copy(frame.data(), frame.size(), width, height) &&
+        width == state.width && height == state.height) {
+        std::memcpy(destination, frame.data(), frame.size() * 4);
+    } else {
+        std::fill_n(static_cast<uint32_t*>(destination), frame.size(), 0xff000000u);
+    }
+    return S_OK;
+}
+
+LC_EXPORT HRESULT LC_Status(int64_t* frames, int* playerState) {
+    if (!frames || !playerState) return E_POINTER;
+    std::lock_guard lock(state.mutex);
+    *frames = state.frames.load(std::memory_order_relaxed);
+    *playerState = state.playerState.load(std::memory_order_relaxed);
+    return S_OK;
+}
+
+LC_EXPORT HRESULT LC_Close() {
+    HANDLE com = nullptr;
+    // .NET calls this from a UI thread; never uninitialise an apartment we did not create.
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(comResult)) com = reinterpret_cast<HANDLE>(1);
+    stopPlayerThread();
+    if (state.stopEvent) {
+        CloseHandle(state.stopEvent);
+        state.stopEvent = nullptr;
+    }
+    HRESULT hr = S_OK;
+    bool mf = false;
+    {
+        std::lock_guard lock(state.mutex);
+        mf = state.mfStarted;
+        if (state.open) closeLocked();
+        state.mfStarted = false;
+    }
+    if (mf) MFShutdown();
+    if (com) CoUninitialize();
+    return hr;
+}

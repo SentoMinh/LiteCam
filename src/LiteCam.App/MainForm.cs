@@ -1,0 +1,88 @@
+using LiteCam.Core;
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+namespace LiteCam.App;
+internal sealed class MainForm:Form {
+ readonly AppSettings settings;readonly SettingsStore store;readonly ModeController controller=new();
+ readonly ComboBox mode=Choice("Virtual Camera","VRChat OSC"),kind=Choice("Video file","VDO.Ninja","Phone video"),profile=Choice("640 × 480 · low load","1280 × 720 · HD"),fps=Choice("30 FPS","15 FPS"),rotation=Choice("0°","90°","180°","270°");
+ readonly TextBox source=new(){Dock=DockStyle.Fill},phone=new(){Dock=DockStyle.Fill},destination=new(){Dock=DockStyle.Fill};
+ readonly NumericUpDown listenPort=new(){Minimum=1,Maximum=65535,Value=49983,Width=110},destinationPort=new(){Minimum=1,Maximum=65535,Value=9000,Width=110};
+ readonly CheckBox loop=new(){Text="Loop video",AutoSize=true},mirror=new(){Text="Mirror output",AutoSize=true},preview=new(){Text="Preview (uses more resources)",AutoSize=true};
+ readonly Button start=new(){Text="Start camera",AutoSize=true,BackColor=Color.FromArgb(22,112,92),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(18,7,18,7)},browse=new(){Text="Browse…",AutoSize=true};
+ readonly Label status=new(){Text="Stopped · choose a source to begin",AutoSize=true,MaximumSize=new Size(740,0)},metrics=new(){AutoSize=true,ForeColor=Color.DimGray},hint=new(){AutoSize=true,MaximumSize=new Size(710,0)};
+ readonly TableLayoutPanel cameraPanel=Grid(),oscPanel=Grid();
+ readonly TableLayoutPanel sourceHost=new(){Dock=DockStyle.Top,ColumnCount=1,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=Padding.Empty};
+ readonly PictureBox picture=new(){Size=new Size(320,180),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(25,28,30),Visible=false};
+ readonly System.Windows.Forms.Timer timer=new(){Interval=200};readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="LiteCam"};
+ CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
+ public MainForm(SettingsStore store){
+  this.store=store;settings=store.Load(out var warning);
+  Text="LiteCam";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(810,730);MinimumSize=new Size(700,650);StartPosition=FormStartPosition.CenterScreen;
+  var root=new TableLayoutPanel {Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(26),ColumnCount=1,RowCount=9};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
+  for(int i=0;i<9;i++)root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+  root.Controls.Add(new Label{Text="LiteCam",Font=new Font("Segoe UI",25,FontStyle.Bold),AutoSize=true});
+  root.Controls.Add(new Label{Text="Your source. One output. Less running in the background.",AutoSize=true,ForeColor=Color.DimGray,Margin=new Padding(0,0,0,18)});
+  var output=Grid();AddRow(output,"Output",mode);root.Controls.Add(output);
+  AddRow(cameraPanel,"Source",kind);var sourceRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,AutoSize=true};sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));sourceRow.Controls.Add(source);sourceRow.Controls.Add(browse);AddRow(cameraPanel,"File / receiver link",sourceRow);
+  var sizes=Flow(profile,fps,rotation);sizes.WrapContents=false;AddRow(cameraPanel,"Output format",sizes);var options=Flow(loop,mirror,preview);options.WrapContents=false;AddRow(cameraPanel,"Options",options);
+  AddRow(oscPanel,"iPhone IP",phone);AddRow(oscPanel,"Receive port",listenPort);AddRow(oscPanel,"VRChat IP",destination);AddRow(oscPanel,"OSC port",destinationPort);
+  var calibrate=Button("Calibrate neutral",()=>{osc?.Calibrate();Save();status.Text="Neutral expression saved. Relax your face when calibrating.";});
+  var reset=Button("Reset calibration",()=>{settings.Neutral=new float[102];Save();status.Text="Calibration reset.";});AddRow(oscPanel,"Expression baseline",Flow(calibrate,reset));
+  sourceHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+  sourceHost.Controls.Add(cameraPanel,0,0);root.Controls.Add(sourceHost);
+  root.Controls.Add(hint);root.Controls.Add(Flow(start,Button("Minimize to tray",()=>{tray.Visible=true;Hide();}),Button("Phone setup",ShowHelp)));
+  root.Controls.Add(Flow(Button("Install camera",async()=>await Install(false)),Button("Remove camera",async()=>await Install(true))));
+  var bottom=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Dock=DockStyle.Fill,Margin=new Padding(0,14,0,0)};bottom.Controls.Add(status);bottom.Controls.Add(metrics);bottom.Controls.Add(picture);root.Controls.Add(bottom);
+  mode.SelectedIndex=(int)settings.Mode;kind.SelectedItem=settings.SourceKind;source.Text=settings.Source;profile.SelectedIndex=settings.Width==1280?1:0;fps.SelectedIndex=settings.Fps==15?1:0;rotation.SelectedIndex=settings.Rotation/90;loop.Checked=settings.Loop;mirror.Checked=settings.Mirror;preview.Checked=settings.Preview;phone.Text=settings.PhoneAddress;listenPort.Value=settings.ListenPort;destination.Text=settings.DestinationAddress;destinationPort.Value=settings.DestinationPort;
+  mode.SelectedIndexChanged+=async(_,_)=>{if(loading)return;ReadControls();Save();ShowMode();if(controller.IsRunning)await Apply(true);};
+  kind.SelectedIndexChanged+=(_,_)=>{if(loading)return;RememberSource();settings.SourceKind=kind.Text;source.Text=kind.Text=="Video file"?settings.VideoPath:settings.ReceiverUrl;ReadControls();Save();ShowMode();};
+  browse.Click+=(_,_)=>{using var file=new OpenFileDialog{Filter="Video files|*.mp4;*.mov;*.m4v;*.wmv;*.avi;*.mkv;*.webm|All files|*.*"};if(file.ShowDialog(this)==DialogResult.OK){source.Text=file.FileName;ReadControls();Save();}};
+  source.Leave+=(_,_)=>{ReadControls();Save();};phone.Leave+=(_,_)=>{ReadControls();Save();};destination.Leave+=(_,_)=>{ReadControls();Save();};
+  foreach(var check in new[]{loop,mirror,preview})check.CheckedChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
+  foreach(var box in new[]{profile,fps,rotation})box.SelectedIndexChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
+  listenPort.ValueChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};destinationPort.ValueChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
+  start.Click+=async(_,_)=>await Apply(!controller.IsRunning);
+  tray.DoubleClick+=(_,_)=>Restore();var menu=new ContextMenuStrip();menu.Items.Add("Open LiteCam",null,(_,_)=>Restore());menu.Items.Add("Exit",null,(_,_)=>Close());tray.ContextMenuStrip=menu;
+  timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;
+ }
+ static ComboBox Choice(params string[] values){var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=185};c.Items.AddRange(values);c.SelectedIndex=0;return c;}
+ static TableLayoutPanel Grid(){var g=new TableLayoutPanel{AutoSize=true,Dock=DockStyle.Top,ColumnCount=2,Margin=new Padding(0,4,0,8)};g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,155));g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return g;}
+ static FlowLayoutPanel Flow(params Control[] controls){var f=new FlowLayoutPanel{AutoSize=true,Dock=DockStyle.Fill,WrapContents=true,Margin=Padding.Empty};foreach(var c in controls){c.Margin=new Padding(0,3,10,5);f.Controls.Add(c);}return f;}
+ static void AddRow(TableLayoutPanel panel,string title,Control control){int row=panel.RowCount++;panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));panel.Controls.Add(new Label{Text=title,AutoSize=true,Margin=new Padding(0,8,8,8)},0,row);panel.Controls.Add(control,1,row);}
+ static Button Button(string text,Action action){var b=new Button{Text=text,AutoSize=true,Padding=new Padding(6,4,6,4)};b.Click+=(_,_)=>action();return b;}
+ void RememberSource(){if(settings.SourceKind=="Video file")settings.VideoPath=source.Text.Trim();else settings.ReceiverUrl=source.Text.Trim();}
+ void ReadControls(){if(loading)return;settings.Mode=(OutputMode)mode.SelectedIndex;settings.SourceKind=kind.Text;settings.Source=source.Text.Trim();RememberSource();settings.Width=profile.SelectedIndex==1?1280:640;settings.Height=profile.SelectedIndex==1?720:480;settings.Fps=fps.SelectedIndex==1?15:30;settings.Rotation=rotation.SelectedIndex*90;settings.Loop=loop.Checked;settings.Mirror=mirror.Checked;settings.Preview=preview.Checked;settings.PhoneAddress=phone.Text.Trim();settings.ListenPort=(int)listenPort.Value;settings.DestinationAddress=destination.Text.Trim();settings.DestinationPort=(int)destinationPort.Value;}
+ void Save(){try{store.Save(settings);}catch(Exception e)when(e is IOException or UnauthorizedAccessException){status.Text="Could not save settings: "+e.Message;}}
+ void ShowMode(){bool isCamera=mode.SelectedIndex==0;cameraPanel.Visible=isCamera;oscPanel.Visible=!isCamera;var active=isCamera?(Control)cameraPanel:oscPanel;if(sourceHost.Controls.Count==0||sourceHost.Controls[0]!=active){sourceHost.Controls.Clear();sourceHost.Controls.Add(active,0,0);}browse.Enabled=kind.Text=="Video file";hint.Text=isCamera?"Choose LiteCam in Discord or another app's camera settings. Phone video uses a VDO.Ninja receiver link. Format changes take effect after Stop / Start.":"Open iFacialMocap on your iPhone. Set its destination to this PC and the receive port above. Enable OSC and native face tracking on your VRChat avatar. Your whole face must be visible.";start.Text=controller.IsRunning?"Stop":isCamera?"Start camera":"Start OSC";}
+ async Task Apply(bool run){
+  if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
+  try{
+   await controller.StopAsync();camera=null;osc=null;ClearPreview();
+   if(run){if(settings.Mode==OutputMode.Camera){camera=new CameraSession(Clone());await controller.SwitchAsync(camera);}else{osc=new OscSession(settings);await controller.SwitchAsync(osc);}}
+   status.Text=run?"Started":"Stopped";
+  }catch(Exception e){camera=null;osc=null;status.Text=e.Message;}
+  finally{busy=false;mode.Enabled=true;start.Enabled=true;foreach(Control control in new Control[]{kind,source,profile,fps,rotation,loop,mirror,phone,listenPort,destination,destinationPort})control.Enabled=!controller.IsRunning;ShowMode();browse.Enabled=!controller.IsRunning&&kind.Text=="Video file";}
+ }
+ AppSettings Clone()=>System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(settings))!;
+ void Restore(){Show();WindowState=FormWindowState.Normal;Activate();tray.Visible=false;}
+ void TickStatus(){
+  if(!busy){if(camera!=null&&controller.IsRunning)status.Text=camera.Status;if(osc!=null&&controller.IsRunning)status.Text=$"{osc.Status} · received {osc.Received:N0} / sent {osc.Sent:N0}";}
+  var now=DateTime.UtcNow;if((now-lastMetric).TotalSeconds>=1){using var p=Process.GetCurrentProcess();double cpu=(p.TotalProcessorTime-lastCpu).TotalSeconds/(now-lastMetric).TotalSeconds/Environment.ProcessorCount*100;lastCpu=p.TotalProcessorTime;lastMetric=now;metrics.Text=$"App CPU {cpu:F1}%   ·   App memory {p.WorkingSet64/1048576d:F0} MB   ·   Camera host/browser usage is additional";}
+  picture.Visible=preview.Checked&&mode.SelectedIndex==0&&controller.IsRunning;
+  if(!picture.Visible||!Visible||WindowState==FormWindowState.Minimized||camera==null)return;
+  int width=settings.Width,height=settings.Height;
+  if(frame==null||frame.Width!=width||frame.Height!=height){ClearPreview();frame=new Bitmap(width,height,PixelFormat.Format32bppRgb);pixels=Marshal.AllocHGlobal(width*height*4);picture.Image=frame;}
+  if(NativeCamera.LC_CopyLatest(pixels,width*height*4)>=0){var data=frame.LockBits(new Rectangle(0,0,width,height),ImageLockMode.WriteOnly,PixelFormat.Format32bppRgb);try{unsafe{Buffer.MemoryCopy((void*)pixels,(void*)data.Scan0,width*height*4,width*height*4);}}finally{frame.UnlockBits(data);}picture.Invalidate();}
+ }
+ void ClearPreview(){picture.Image=null;frame?.Dispose();frame=null;if(pixels!=IntPtr.Zero){Marshal.FreeHGlobal(pixels);pixels=IntPtr.Zero;}}
+ async Task Install(bool remove){
+  if(busy||controller.IsRunning){status.Text="Stop output before installing or removing the camera.";return;}
+  string script=Path.Combine(AppContext.BaseDirectory,"scripts",remove?"remove-camera.ps1":"install-camera.ps1");
+  if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return;}
+  try{var info=new ProcessStartInfo("powershell.exe"){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden,Arguments="-NoProfile -ExecutionPolicy Bypass -File \""+script+"\""};using var p=Process.Start(info)!;await p.WaitForExitAsync();status.Text=p.ExitCode==0?(remove?"Camera removed":"Camera installed. You can now start a source."):"Camera setup failed. See the setup log or run the setup script for details.";}
+  catch(Exception e){status.Text="Camera setup: "+e.Message;}
+ }
+ void ShowHelp()=>MessageBox.Show(this,"CAMERA MODE\nSelect a file, or open vdo.ninja on your phone, publish its camera, and paste the receiver/view link here. Start LiteCam and select it in Discord or another camera app.\n\nOSC MODE\nInstall iFacialMocap on an iPhone with TrueDepth. Use the same reachable Wi-Fi network. Enter the phone's IP here, and set the phone app's destination to this PC, port 49983. Allow local-network access. Enable OSC in VRChat and use an avatar with Face Tracking / Use All Tracking Keys.\n\nPC addresses: "+string.Join(", ",System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()).Where(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork))+"\n\nSwitching output stops the previous pipeline. You may also need to switch phone apps. A VR headset covering your face prevents this iPhone tracking method. No video-to-expression inference runs on your PC.","Phone setup",MessageBoxButtons.OK,MessageBoxIcon.Information);
+ async void ClosingAsync(object? sender,FormClosingEventArgs e){if(allowClose)return;e.Cancel=true;if(busy)return;busy=true;timer.Stop();try{await controller.StopAsync();}catch{}ReadControls();Save();ClearPreview();tray.Visible=false;tray.Dispose();timer.Dispose();allowClose=true;Close();}
+}
