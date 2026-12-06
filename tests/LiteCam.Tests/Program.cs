@@ -26,6 +26,7 @@ File.WriteAllText(store.Path,"{broken"); Check(store.Load(out var warning).Width
 File.WriteAllText(store.Path,"{\"Width\":99999,\"Height\":1,\"Fps\":0}");Check(store.Load(out _).Width==640,"validate persisted profile");
 File.WriteAllText(store.Path,"{\"Width\":1920,\"Height\":1080,\"Fps\":30}");Check(store.Load(out _).Width==1920,"accept Full HD profile");
 File.WriteAllText(store.Path,"{\"Width\":3840,\"Height\":2160,\"Fps\":15}");Check(store.Load(out _).Height==2160,"accept 4K profile");
+File.WriteAllText(store.Path,"{\"Width\":1280,\"Height\":720,\"Fps\":60}");Check(store.Load(out _).Fps==60,"accept 60 FPS profile");
 var log=new List<string>();var controller=new ModeController();
 await controller.SwitchAsync(new Fake("camera",log));await controller.SwitchAsync(new Fake("osc",log));
 Check(string.Join(",",log)=="camera:start,camera:stop,osc:start","stop before mode start");

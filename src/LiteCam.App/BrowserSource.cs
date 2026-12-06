@@ -5,12 +5,19 @@ using System.Diagnostics;
 using System.Text.Json;
 namespace LiteCam.App;
 internal sealed class BrowserSource(AppSettings settings,bool selfTest=false,bool diagnosticOnly=false):IOutputSession {
- Form? host;WebView2? view;CoreWebView2SharedBuffer? buffer;bool stopped=true;long lastFrame;long frames;
+ Form? host;WebView2? view;CoreWebView2SharedBuffer? buffer;bool stopped=true;long lastFrame;long frames;long lastFpsFrames,lastFpsTick;double currentFps;
  readonly string nonce=Guid.NewGuid().ToString("N");string detail="Connecting to VDO.Ninja";DateTime nextReload=DateTime.MaxValue;int retries;
  readonly System.Windows.Forms.Timer retry=new(){Interval=1000};
  internal long Frames=>frames;
  internal int[] ProcessIds {get{try{return view?.CoreWebView2?.Environment.GetProcessInfos().Select(p=>p.ProcessId).ToArray()??[];}catch{return [];}}}
- internal string Status=>frames>0&&Stopwatch.GetElapsedTime(lastFrame).TotalSeconds<2?$"VDO.Ninja receiving · {frames:N0} frames":detail;
+ internal string Status {
+  get{
+   long now=Stopwatch.GetTimestamp();
+   if(lastFpsTick==0){lastFpsFrames=frames;lastFpsTick=now;}
+   else{var seconds=Stopwatch.GetElapsedTime(lastFpsTick).TotalSeconds;if(seconds>=0.5){currentFps=(frames-lastFpsFrames)/seconds;lastFpsFrames=frames;lastFpsTick=now;}}
+   return frames>0&&Stopwatch.GetElapsedTime(lastFrame).TotalSeconds<2?(currentFps>0?$"VDO.Ninja receiving · {currentFps:F0} FPS":"VDO.Ninja receiving"):detail;
+  }
+ }
  public async Task StartAsync(CancellationToken token){
   var uri=selfTest?new Uri("https://litecam.test/test-source.html"):SourceValidation.ReceiverUri(settings.Source);
   stopped=false;

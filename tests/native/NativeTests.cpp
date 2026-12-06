@@ -105,8 +105,8 @@ static void testMissingFrames(const std::filesystem::path& dir) {
 }
 
 static void testFitFrame() {
-    require(validProfile(1920,1080,30) && validProfile(3840,2160,15), "accept Full HD and 4K output profiles");
-    require(!validProfile(1920,1080,60) && !validProfile(800,600,30), "reject unsupported output profiles");
+    require(validProfile(1920,1080,60) && validProfile(3840,2160,15), "accept Full HD 60 and 4K output profiles");
+    require(!validProfile(1920,1080,45) && !validProfile(800,600,30), "reject unsupported output profiles");
     std::vector<uint32_t> input(64 * 48, 0xff0000ffu); // opaque red in BGRA order
     std::vector<uint32_t> output(160 * 90);
     requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 64, 48, 64 * 4, false, 0, false,

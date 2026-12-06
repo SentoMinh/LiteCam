@@ -111,7 +111,7 @@ public:
         LC_TRY(channel_.open(directory,false));
         channel_.profile(w_,h_,fps_);
         // The active producer profile comes first. Cached clients may request another profile.
-        std::array<ComPtr<IMFMediaType>,16> types; size_t i=0;
+        std::array<ComPtr<IMFMediaType>,24> types; size_t i=0;
         std::array<std::pair<int,int>,5> candidates{{{w_,h_},{640,480},{1280,720},{1920,1080},{3840,2160}}};
         std::array<std::pair<int,int>,4> profiles{}; size_t unique=0;
         for(auto candidate : candidates){
@@ -119,11 +119,13 @@ public:
             for(size_t q=0;q<unique;++q)if(profiles[q]==candidate)duplicate=true;
             if(!duplicate)profiles[unique++]=candidate;
         }
-        for(size_t p=0;p<unique;++p) for (int fps : {fps_,fps_==15?30:15}) for(bool nv : {false,true})
-            LC_TRY(makeType(profiles[p].first,profiles[p].second,fps,nv,&types[i++]));
-        IMFMediaType* list[16];
+        std::array<int,3> rates{}; size_t rateCount=0; rates[rateCount++]=fps_;
+        for(int rate : {15,30,60})if(rate!=fps_)rates[rateCount++]=rate;
+        for(size_t p=0;p<unique;++p) for(size_t r=0;r<rateCount;++r) for(bool nv : {false,true})
+            LC_TRY(makeType(profiles[p].first,profiles[p].second,rates[r],nv,&types[i++]));
+        IMFMediaType* list[24];
         for(i=0;i<types.size();++i) list[i]=types[i].Get();
-        LC_TRY(MFCreateStreamDescriptor(0,16,list,&descriptor_));
+        LC_TRY(MFCreateStreamDescriptor(0,24,list,&descriptor_));
         LC_TRY(descriptor_->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY,PINNAME_VIDEO_CAPTURE));
         LC_TRY(descriptor_->SetUINT32(MF_DEVICESTREAM_STREAM_ID,0));
         LC_TRY(descriptor_->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED,1));

@@ -43,8 +43,9 @@ The camera writes a bounded two-slot shared frame file. Frame Server maps it rea
 - **Camera device** — enumerates Windows-visible cameras and capture cards through Media Foundation and opens the selected device only while started. This removes OBS for typical UVC/DirectShow devices. Cameras that Windows cannot enumerate still cannot be captured; OBS Virtual Camera is itself selectable, but then OBS must still be running.
 - **VDO.Ninja / Phone video** — loads the receiver page in an isolated, muted, no-host-object WebView2. Only HTTPS `vdo.ninja`/`www.vdo.ninja` **view** links (not publishing links) are accepted. Remote content cannot call native functions. Raw RGBA frames travel through one bounded shared buffer with one in-flight frame.
 - VDO.Ninja/Phone mode never opens a physical camera and requests no microphone. Camera-device mode opens only the selected device and mutes its audio.
+- While running, changing source, device, profile, FPS, rotation, mirror, or loop restarts the active source and keeps the virtual camera device available; output is briefly black during the switch.
 
-Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 30 or 15 FPS. The 4K preset is marked heavy: it uses a much larger frame buffer and measured ~37% CPU / 1.46 GB in the benchmark. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder. Larger sources are scaled to the selected output profile; selecting a profile does not make the source decode cheaper.
+Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 15, 30, or 60 FPS. The 4K preset is marked heavy: it uses a much larger frame buffer and measured ~37% CPU / 1.46 GB in the benchmark. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder. Larger sources are scaled to the selected output profile; selecting a profile does not make the source decode cheaper.
 
 ## VRChat OSC
 
@@ -57,6 +58,16 @@ Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 30 or 15 
 **Calibrate neutral** records the current expression as a baseline; **Reset calibration** restores the natural value. The app does not run a face-estimation model: it maps the phone's ARKit expressions to VRChat Unified Expressions and leaves unsupported keys at zero. Legacy avatar parameter mappings are not automatically compatible; VRCFaceTracking is a separate workflow.
 
 A headset that hides your upper face prevents reliable iPhone ARKit tracking. Publishing VDO.Ninja video and ARKit tracking simultaneously on one iPhone is not promised; you may need to switch the phone's foreground app.
+
+## Updates
+
+Use **Check updates** in the app or the tray menu. It reads the latest GitHub Release for `SentoMinh/LiteCam`, compares the tag version with the running assembly, downloads `LiteCam-win-x64.zip`, verifies the release's SHA-256 asset, extracts it, then launches `scripts/apply-update.ps1` after LiteCam exits. The helper waits for the process, copies the new files, and restarts LiteCam.
+
+- Public repository: unauthenticated GitHub access works.
+- Private repository: set a read-only `LITECAM_GITHUB_TOKEN` environment variable before starting LiteCam.
+- After an update that changes `LiteCamSource.dll`, the app shows **needs repair**; press **Repair camera** once (UAC) so Frame Server uses the new source.
+- Tag releases as `v1.2.3` and push the tag. `.github/workflows/release.yml` builds the native DLLs, packages the app, writes `LiteCam-win-x64.zip.sha256`, and publishes the release.
+- The update code is unsigned. Only use releases from the repository you trust.
 
 ## Security and privacy
 

@@ -1,9 +1,22 @@
 using LiteCam.Core;
+using System.Diagnostics;
 namespace LiteCam.App;
 internal sealed class CameraSession(AppSettings settings):IOutputSession {
- BrowserSource? browser;bool opened;
+ BrowserSource? browser;bool opened;long lastFrameCount,lastFpsTick;double currentFps;
  internal string Status {
-  get{if(browser!=null)return browser.Status;if(!opened)return "Stopped";NativeCamera.LC_Status(out long frames,out int state);return state switch {2=>"Video finished",<0=>settings.SourceKind=="Camera device"?$"Camera device error 0x{state:X8}":$"Playback error 0x{state:X8}",_=>$"Camera running · {frames:N0} frames"};}
+  get{
+   if(browser!=null)return browser.Status;
+   if(!opened)return "Stopped";
+   NativeCamera.LC_Status(out long frames,out int state);
+   long now=Stopwatch.GetTimestamp();
+   if(lastFpsTick==0){lastFrameCount=frames;lastFpsTick=now;}
+   else{var seconds=Stopwatch.GetElapsedTime(lastFpsTick).TotalSeconds;if(seconds>=0.5){currentFps=(frames-lastFrameCount)/seconds;lastFrameCount=frames;lastFpsTick=now;}}
+   return state switch {
+    2=>"Video finished",
+    <0=>settings.SourceKind=="Camera device"?$"Camera device error 0x{state:X8}":$"Playback error 0x{state:X8}",
+    _=>currentFps>0?$"Camera running · {currentFps:F0} FPS":"Camera running"
+   };
+  }
  }
  public async Task StartAsync(CancellationToken token){
   if(settings.SourceKind=="Video file"){if(!File.Exists(settings.Source))throw new FileNotFoundException("Choose an existing video file.");}

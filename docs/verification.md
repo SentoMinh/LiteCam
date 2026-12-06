@@ -6,18 +6,19 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 
 | Check | Command | Result |
 |---|---|---|
-| Core logic and real UDP | `dotnet run --project tests/LiteCam.Tests -c Release` | **30/30 PASS** |
+| Core logic and real UDP | `dotnet run --project tests/LiteCam.Tests -c Release` | **31/31 PASS** |
 | Native channel, bridge, source reader, file loop, stop-to-black | `build\LiteCamNativeTests.exe` | **41/41 PASS** |
-| Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 41/41, core 30/30, UI, browser and VDO checks |
+| Full synthetic suite | `.\scripts\smoke.ps1` | exit 0; native 41/41, core 31/31, UI, browser and VDO checks |
 | Native release build | `.\scripts\build-native.ps1` | 0 warnings, 0 errors |
 | Desktop build | `dotnet build src\LiteCam.App\LiteCam.App.csproj -c Release` | 0 warnings, 0 errors |
 | UI smoke and screenshot | `dotnet run --project src\LiteCam.App -c Release -- --ui-smoke` | exit 0, `artifacts\ui.png` |
-| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 928 frames in 32.5 s; app CPU 0.36%, browser CPU 1.33%; app 64.3 MB, browser peak 457.1 MB; **0 browser processes after Stop** |
-| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,246 frames; publisher 640×480, not paused; 3.1 Mbps |
+| Synthetic WebView2 receiver, 30 s | `--browser-smoke --seconds 30` | 929 frames in 32.8 s; app CPU 0.36%, browser CPU 1.42%; app 64.3 MB, browser peak 447.5 MB; **0 browser processes after Stop** |
+| Synthetic VDO.Ninja publisher and receiver, 45 s | `--vdo-smoke` | 1,237 frames; publisher 640×480, not paused; 3.04 Mbps |
 | Missing-camera baseline | `build\LiteCamProbe.exe` before registration | `0x80070490` (`ERROR_NOT_FOUND`), as expected |
 | Installed camera probe, stopped | `dist\LiteCam\LiteCamProbe.exe 1` after UAC install | Enumerated **LiteCam (Windows Virtual Camera)**; read 30 RGB frames, 30 black while stopped |
 | Installed camera + file playback | bridge `LC_Open`/`LC_Play` with H.264 sample, then `LiteCamProbe.exe 3` | Enumerated camera; **91 RGB frames, 0 black in 3 s** through Frame Server |
 | Camera-device path | bridge `LC_PlayDevice` using the LiteCam virtual camera as the input device | Enumerated device, captured **59 frames in 2 s**; real UVC/capture-card input untested |
+| Update download path | `LiteCam.exe --update-download` against a local GitHub-release mock | Checked v9.9.9, downloaded zip, verified SHA-256, extracted files |
 
 The native test uses `C:\Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy\media\oobe-intro.mp4` (H.264, 4500×3000, 30 FPS) or `LITECAM_TEST_VIDEO`. It directly loads the source DLL and its COM class (no administrator registration) and confirms the reader receives the published frame, the file loops, Stop clears to black, and a missing file is rejected.
 
@@ -30,6 +31,7 @@ Command: `.\scripts\benchmark.ps1 -Seconds 15 -Video <file>`. Numbers are the ap
 | 480×840 H.264 30 FPS | 451 | 29.4 FPS | 1.07% | 99 MB | 46 MB |
 | 1920×1080 H.264 60 FPS | 448 | 29.4 FPS (capped to 30) | 2.65% | 192 MB | 46 MB |
 | 4500×3000 H.264 30 FPS | 412 | 26.9 FPS | 24.4% | 1,119 MB | 47 MB |
+| 1920×1080 60 FPS → 1280×720 60 FPS | 612 / 10.3 s | 59.4 FPS | 8.72% | 292 MB | 81 MB |
 
 ### Output-profile measurements
 
@@ -42,7 +44,7 @@ Command: `.\scripts\benchmark.ps1 -Seconds 10 -Video <file> -Width <w> -Height <
 
 The 4K preset is functional but explicitly heavy: it requires the 66,355,264-byte shared frame file and a much larger consumer allocator pool. It is not recommended as a daily setting.
 
-The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K source case and 4K output profile are **not** within the supplied budget; they are reported honestly as heavy-source/experimental limits. The provisional 400 MB browser working-set ceiling was **exceeded** (457.1 MB peak in the final run); app+browser CPU remained about 1.7%. Browser memory is reported as measured, not as meeting the provisional budget.
+The provisional budget for 480p30 native file mode (<3% CPU, <150 MB) is met. The 1080p60 case is above 150 MB but below the CPU budget. The 4K source case and 4K output profile are **not** within the supplied budget; they are reported honestly as heavy-source/experimental limits. The provisional 400 MB browser working-set ceiling was **exceeded** (447.5 MB peak in the final run); app+browser CPU remained about 1.8%. Browser memory is reported as measured, not as meeting the provisional budget.
 
 Ruling: the D3D11 device-manager readback path measured ~18–20 FPS at 480p and 1080p because each frame copied through a staging surface. It was removed from the default path in favor of Media Foundation CPU decode, which held 29–30 FPS with the CPU/memory numbers above. The trade-off is higher CPU on very large frames.
 
@@ -60,11 +62,12 @@ These remain untested or require a physical device. They are not claimed as pass
 
 1. **Discord call preview / multiple simultaneous consumers.** The virtual camera is installed and `LiteCamProbe.exe` enumerates it and reads frames, but interactive Discord camera selection, call preview, and multiple consumers were not tested.
 2. **A real physical camera/capture-device source.** Media Foundation enumeration, invalid-device rejection, and the capture loop were exercised using the LiteCam virtual camera as the input device (59 frames/2 s); this environment exposed no physical UVC/capture card, so a real device was not tested. Select the device in LiteCam to verify.
-3. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
-4. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
-5. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
-6. **Five-minute per-mode and 30-minute stability runs.** Current runs are 15–45 seconds.
-7. **VR headset eye/lower-face tracking.** Explicitly outside this iPhone ARKit route.
+3. **A real GitHub release and self-apply.** Update check/download/checksum/extract were tested against a local release mock; a real GitHub release, the `apply-update.ps1` copy/restart, and private-repository token access were not. The repository is currently private, so the updater needs `LITECAM_GITHUB_TOKEN` or a public release.
+4. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
+5. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
+6. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
+7. **Five-minute per-mode and 30-minute stability runs.** Current runs are 15–45 seconds.
+8. **VR headset eye/lower-face tracking.** Explicitly outside this iPhone ARKit route.
 
 ## Commands after installing the camera (user)
 
