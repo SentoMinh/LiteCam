@@ -31,11 +31,15 @@ Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native bu
 
 1. Start `LiteCam.exe`.
 2. Open the **Camera** menu and press **Install camera**; approve the UAC prompt once. If old camera files remain, the menu item reads **Repair camera**, and the menu button shows whether the camera is installed, not registered, or has an outdated frame buffer. **Setup log** in the same menu opens `C:\ProgramData\LiteCam-setup.log`. This copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, and registers the COM media source. It does not touch OBS or any other camera.
-3. LiteCam creates the camera device when the app starts, before **Start camera**. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Closing LiteCam or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
+3. LiteCam creates the camera device when the app starts, before **Start camera**. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Exiting LiteCam from the tray or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
 4. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
 5. To remove it later, open the **Camera** menu and press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
 
 The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.
+
+## Tray behavior
+
+Closing the window with **X** hides LiteCam in the notification area and keeps the active source and virtual camera running. **More** > **Minimize to tray** does the same. Double-click the tray icon or choose **Open LiteCam** to restore the window. To fully exit, right-click the tray icon and choose **Exit**; that stops output, saves settings, and removes the virtual camera device. A first-time balloon points to the tray menu.
 
 ## Camera sources
 

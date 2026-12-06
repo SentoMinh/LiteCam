@@ -23,7 +23,8 @@ internal sealed class MainForm:Form {
  readonly TableLayoutPanel sourceHost=new(){Dock=DockStyle.Top,ColumnCount=1,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=Padding.Empty};
  readonly PictureBox picture=new(){Size=new Size(320,180),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(25,28,30),Visible=false};
  readonly System.Windows.Forms.Timer timer=new(){Interval=200};readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="LiteCam"};readonly ToolTip tips=new(){AutoPopDelay=20000};
- CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,pendingModeChange,cameraReady,updateBusy;GitHubUpdate? availableUpdate;string? appliedKey;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
+ CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,exiting,trayHintShown,pendingModeChange,cameraReady,updateBusy;GitHubUpdate? availableUpdate;string? appliedKey;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
+ readonly bool hideOnClose=!Environment.GetCommandLineArgs().Contains("--ui-smoke");
  public MainForm(SettingsStore store){
   this.store=store;settings=store.Load(out var warning);profile.Width=180;
   Text="LiteCam";Font=new Font("Segoe UI",9);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(640,232);MinimumSize=new Size(600,232);StartPosition=FormStartPosition.CenterScreen;
@@ -43,11 +44,10 @@ internal sealed class MainForm:Form {
   tips.SetToolTip(profile,"Stop output to change format, FPS or rotation.");tips.SetToolTip(fps,"Stop output to change format, FPS or rotation.");tips.SetToolTip(rotation,"Stop output to change format, FPS or rotation.");
   tips.SetToolTip(metrics,"CPU and working set for LiteCam itself; camera host and browser processes are additional.");
   cameraButton.Click+=(_,_)=>cameraMenu.Show(cameraButton,new Point(0,cameraButton.Height));
-  var minimizeItem=new ToolStripMenuItem("Minimize to tray");minimizeItem.Click+=(_,_)=>{tray.Visible=true;Hide();};
+  var minimizeItem=new ToolStripMenuItem("Minimize to tray");minimizeItem.Click+=(_,_)=>HideToTray();
   var phoneItem=new ToolStripMenuItem("Phone setup");phoneItem.Click+=(_,_)=>ShowHelp();
   updateItem.Click+=async(_,_)=>await CheckUpdatesAsync(false);
-  var exitItem=new ToolStripMenuItem("Exit");exitItem.Click+=(_,_)=>Close();
-  moreMenu.Items.AddRange(new ToolStripItem[]{updateItem,minimizeItem,phoneItem,new ToolStripSeparator(),exitItem});
+  moreMenu.Items.AddRange(new ToolStripItem[]{updateItem,minimizeItem,phoneItem});
   moreButton.Click+=(_,_)=>moreMenu.Show(moreButton,new Point(0,moreButton.Height));
   var statusRow=new TableLayoutPanel{AutoSize=false,Dock=DockStyle.Fill,Height=23,ColumnCount=2,Margin=new Padding(0,4,0,0)};statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
   status.AutoSize=false;status.AutoEllipsis=true;status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.Margin=Padding.Empty;
@@ -65,7 +65,7 @@ internal sealed class MainForm:Form {
   profile.SelectedIndexChanged+=(_,_)=>{if(!loading&&profile.SelectedIndex==3)status.Text="4K output selected: heavy on CPU and memory. Use 1080p or lower if the camera stutters.";};
   listenPort.ValueChanged+=async(_,_)=>{if(!loading){ReadControls();Save();await RestartIfChanged();}};destinationPort.ValueChanged+=async(_,_)=>{if(!loading){ReadControls();Save();await RestartIfChanged();}};
   start.Click+=async(_,_)=>await Apply(!controller.IsRunning);
-  tray.DoubleClick+=(_,_)=>Restore();var menu=new ContextMenuStrip();menu.Items.Add("Open LiteCam",null,(_,_)=>Restore());menu.Items.Add("Check for updates",null,(_,_)=>_ = CheckUpdatesAsync(false));menu.Items.Add("Exit",null,(_,_)=>Close());tray.ContextMenuStrip=menu;
+  tray.DoubleClick+=(_,_)=>Restore();var menu=new ContextMenuStrip();menu.Items.Add("Open LiteCam",null,(_,_)=>Restore());menu.Items.Add("Check for updates",null,(_,_)=>_ = CheckUpdatesAsync(false));menu.Items.Add("Exit",null,(_,_)=>ExitApp());tray.ContextMenuStrip=menu;
   timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;RefreshCameraState();if(cameraReady&&mode.SelectedIndex==0)_=EnsureCameraAsync();if(!Environment.GetCommandLineArgs().Contains("--ui-smoke"))Shown+=(_,_)=>_ = CheckUpdatesAsync(true);
  }
  static ComboBox Choice(params string[] values){var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=140};c.Items.AddRange(values);c.SelectedIndex=0;return c;}
@@ -97,6 +97,15 @@ internal sealed class MainForm:Form {
  void SetSourceConfig(bool enabled){foreach(Control control in new Control[]{kind,source})control.Enabled=enabled;}
  void SetFormatConfig(bool enabled){foreach(Control control in new Control[]{profile,fps,rotation,loop,mirror,phone,listenPort,destination,destinationPort})control.Enabled=enabled;}
  void Restore(){Show();WindowState=FormWindowState.Normal;Activate();tray.Visible=false;}
+ void HideToTray(){
+  tray.Visible=true;
+  if(!Visible)return;
+  Hide();
+  if(trayHintShown)return;
+  trayHintShown=true;
+  try{tray.ShowBalloonTip(4000,"LiteCam","Still running. Right-click the tray icon and choose Exit to close.",ToolTipIcon.Info);}catch{}
+ }
+ void ExitApp(){exiting=true;Close();}
  void TickStatus(){
   if(!busy){if(camera!=null&&controller.IsRunning)status.Text=camera.Status;if(osc!=null&&controller.IsRunning)status.Text=osc.Status;}
   var now=DateTime.UtcNow;if((now-lastMetric).TotalSeconds>=1){using var p=Process.GetCurrentProcess();double cpu=(p.TotalProcessorTime-lastCpu).TotalSeconds/(now-lastMetric).TotalSeconds/Environment.ProcessorCount*100;lastCpu=p.TotalProcessorTime;lastMetric=now;RefreshCameraState();metrics.Text=$"App CPU {cpu:F1}%   ·   {p.WorkingSet64/1048576d:F0} MB";}
@@ -171,10 +180,10 @@ internal sealed class MainForm:Form {
    if(update==null){availableUpdate=null;updateItem.Text="Check for updates";moreButton.Text="More ▾";moreButton.ForeColor=SystemColors.ControlText;if(!silent)status.Text=$"LiteCam {Updates.CurrentVersion} is up to date.";return;}
    availableUpdate=update;updateItem.Text="Install update "+update.Version.ToString(3);moreButton.Text="Update ▾";moreButton.ForeColor=Color.DarkOrange;
    if(silent)return;
-   if(MessageBox.Show(this,$"LiteCam {update.Version} is available (current {Updates.CurrentVersion}).\n\nDownload and install now? LiteCam will close and restart.", "LiteCam update",MessageBoxButtons.YesNo,MessageBoxIcon.Information)!=DialogResult.Yes)return;
+   if(MessageBox.Show(Visible?this:null,$"LiteCam {update.Version} is available (current {Updates.CurrentVersion}).\n\nDownload and install now? LiteCam will close and restart.", "LiteCam update",MessageBoxButtons.YesNo,MessageBoxIcon.Information)!=DialogResult.Yes)return;
    status.Text="Downloading update…";var source=await Updates.DownloadAsync(update);
    status.Text="Installing update…";Updates.Apply(source);
-   status.Text="Updating; LiteCam will restart.";Close();
+   status.Text="Updating; LiteCam will restart.";ExitApp();
   }catch(Exception e){availableUpdate=null;updateItem.Text="Check for updates";moreButton.Text="More ▾";moreButton.ForeColor=SystemColors.ControlText;if(!silent)status.Text="Update: "+e.Message;}
   finally{updateBusy=false;if(!IsDisposed)updateItem.Enabled=true;}
  }
@@ -194,5 +203,5 @@ internal sealed class MainForm:Form {
   return dialog.ShowDialog(this)==DialogResult.OK&&list.SelectedIndex>=0?devices[list.SelectedIndex]:null;
  }
  void ShowHelp()=>MessageBox.Show(this,"CAMERA MODE\nSelect a file, open VDO.Ninja on your phone and paste its receiver/view link, or choose Camera device and pick a Windows camera/capture card. Camera device mode replaces OBS for devices Windows can enumerate; cameras with no Windows driver will not appear. Start LiteCam and select it in Discord or another camera app.\n\nOSC MODE\nInstall iFacialMocap on an iPhone with TrueDepth. Use the same reachable Wi-Fi network. Enter the phone's IP here, and set the phone app's destination to this PC, port 49983. Allow local-network access. Enable OSC in VRChat and use an avatar with Face Tracking / Use All Tracking Keys.\n\nPC addresses: "+string.Join(", ",System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()).Where(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork))+"\n\nSwitching output stops the previous pipeline. You may also need to switch phone apps. A VR headset covering your face prevents this iPhone tracking method. No video-to-expression inference runs on your PC.","Phone setup",MessageBoxButtons.OK,MessageBoxIcon.Information);
- async void ClosingAsync(object? sender,FormClosingEventArgs e){if(allowClose)return;e.Cancel=true;if(busy)return;busy=true;timer.Stop();try{await controller.StopAsync();}catch{}try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}ReadControls();Save();ClearPreview();tray.Visible=false;tray.Dispose();timer.Dispose();allowClose=true;Close();}
+ async void ClosingAsync(object? sender,FormClosingEventArgs e){if(allowClose)return;if(e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing or CloseReason.ApplicationExitCall)exiting=true;if(hideOnClose&&!exiting){e.Cancel=true;HideToTray();return;}e.Cancel=true;if(busy){exiting=false;return;}busy=true;timer.Stop();try{await controller.StopAsync();}catch{}try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}ReadControls();Save();ClearPreview();tray.Visible=false;tray.Dispose();timer.Dispose();allowClose=true;Close();}
 }

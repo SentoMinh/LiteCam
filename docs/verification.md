@@ -19,6 +19,8 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Installed camera + file playback | bridge `LC_Open`/`LC_Play` with H.264 sample, then `LiteCamProbe.exe 3` | Enumerated camera; **91 RGB frames, 0 black in 3 s** through Frame Server |
 | Camera-device path | bridge `LC_PlayDevice` using the LiteCam virtual camera as the input device | Enumerated device, captured **59 frames in 2 s**; real UVC/capture-card input untested |
 | Live source switch while output runs | 1280×720 60 output; started a 4500×3000 H.264 file, then changed the file path through the UI | Pipeline restarted without removing the virtual camera; status returned to 24–30 source FPS, format controls stayed disabled, and `LiteCamProbe` read **30 frames, 0 black** |
+| Close to tray | Real title-bar **X** click while a 1280×720 H.264 file was running | Window hidden (`MainWindowHandle 0`), process stayed alive, tray icon shown; `LiteCamProbe` read **31 frames while hidden**, so capture continued |
+| Tray Exit | Right-clicked the LiteCam tray icon and chose **Exit** | Process exited; the probe returned **0x80070490**, so the virtual camera was removed |
 | Update download path | `LiteCam.exe --update-download` against a local GitHub-release mock | Checked v9.9.9, downloaded zip, verified SHA-256, extracted files |
 | Live GitHub update check | 1.0.1 binary `--check-updates` against public `v1.0.2` | Found v1.0.2 and the release asset URLs |
 | Live GitHub update download | 1.0.1 binary `--update-download` | Downloaded the public v1.0.2 asset, verified SHA-256, extracted LiteCam **1.0.2.0** |
@@ -69,7 +71,7 @@ These remain untested or require a physical device. They are not claimed as pass
 3. **In-place self-overwrite of the running installation.** Update check/download/checksum/extract against public `v1.0.2` and the apply helper into a temporary target were verified. Replacing the currently running install itself was not repeated; the helper restarts a new copy after copying.
 4. **A real iPhone running iFacialMocap.** OSC packet flow was verified with independent UDP fixtures and the documented blob layout, not a physical phone. VRChat avatar tracking was not tested.
 5. **A real phone/browser VDO.Ninja publisher.** The VDO test used a synthetic canvas publisher inside WebView2. Real phone network, reconnect, and disconnect behavior remain untested.
-6. **Minimized/tray operation with the installed camera.** The UI smoke runs off-screen, not with the tray workflow and a real consumer.
+6. **Tray restore and minimized operation with a real consumer.** Hiding with **X** and full **Tray Exit** were exercised with the installed camera; restoring with a tray double-click/Open LiteCam and running minimized for an extended time with Discord were not.
 7. **Five-minute per-mode and 30-minute stability runs.** Current runs are 15–45 seconds.
 8. **VR headset eye/lower-face tracking.** Explicitly outside this iPhone ARKit route.
 
