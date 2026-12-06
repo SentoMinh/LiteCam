@@ -1,0 +1,9 @@
+.reference/
+.packages/
+.superpowers/
+**/bin/
+**/obj/
+build/
+dist/
+artifacts/
+*.user
