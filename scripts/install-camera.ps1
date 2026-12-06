@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
-param()
+param([string]$UserSid)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $source = Join-Path $root 'LiteCamSource.dll'
@@ -12,7 +12,7 @@ if (!(Test-Path -LiteralPath $source)) { throw "LiteCamSource.dll is missing bes
 $data = Join-Path $env:ProgramData 'LiteCam'
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 $target = Join-Path $data 'LiteCamSource.dll'
-$userSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+$userSid = if ($UserSid -match '^S-1-[0-9-]+$') { $UserSid } else { ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value }
 
 # Replace a previous copy. Frame Server may still hold it if a consumer is open.
 $regsvr = Join-Path $env:WINDIR 'System32\regsvr32.exe'
