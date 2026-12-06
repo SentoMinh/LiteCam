@@ -104,6 +104,8 @@ static void testMissingFrames(const std::filesystem::path& dir) {
 }
 
 static void testFitFrame() {
+    require(validProfile(1920,1080,30) && validProfile(3840,2160,15), "accept Full HD and 4K output profiles");
+    require(!validProfile(1920,1080,60) && !validProfile(800,600,30), "reject unsupported output profiles");
     std::vector<uint32_t> input(64 * 48, 0xff0000ffu); // opaque red in BGRA order
     std::vector<uint32_t> output(160 * 90);
     requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 64, 48, 64 * 4, false, 0, false,
@@ -157,6 +159,53 @@ static std::filesystem::path findTestVideo() {
     for (auto candidate : candidates)
         if (std::filesystem::is_regular_file(candidate, ec)) return candidate;
     return {};
+}
+
+static void testFourKSource(const std::filesystem::path& dir) {
+    FrameChannel writer;
+    requireHr(writer.open(dir, true), "open 4K frame channel");
+    writer.configure(3840, 2160, 30);
+    std::vector<uint32_t> frame(3840u * 2160u, 0xff0000ffu); // BGR memory: blue=ff, red=00
+    writer.publish(frame.data(), 3840, 2160);
+    HMODULE sourceModule = LoadLibraryW(L"LiteCamSource.dll");
+    require(sourceModule != nullptr, "load source DLL for 4K reader");
+    if (sourceModule) {
+        auto getClass = reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(GetProcAddress(sourceModule, "DllGetClassObject"));
+        ComPtr<IClassFactory> factory; ComPtr<IMFActivate> activate; ComPtr<IMFMediaSource> source;
+        HRESULT hr = getClass ? getClass(LiteCamClsid, IID_PPV_ARGS(&factory)) : E_FAIL;
+        if (SUCCEEDED(hr)) hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&activate));
+        if (SUCCEEDED(hr)) hr = activate->ActivateObject(IID_PPV_ARGS(&source));
+        ComPtr<IMFSourceReader> reader;
+        if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromMediaSource(source.Get(), nullptr, &reader);
+        ComPtr<IMFMediaType> type;
+        if (SUCCEEDED(hr)) hr = MFCreateMediaType(&type);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+        if (SUCCEEDED(hr)) hr = type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        if (SUCCEEDED(hr)) hr = reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, type.Get());
+        bool found = false;
+        if (SUCCEEDED(hr)) {
+            auto end = GetTickCount64() + 5000;
+            while (!found && GetTickCount64() < end) {
+                DWORD flags = 0; ComPtr<IMFSample> sample;
+                hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, nullptr, &sample);
+                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+                if (!sample) continue;
+                ComPtr<IMFMediaBuffer> buffer;
+                if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
+                BYTE* data = nullptr; DWORD size = 0;
+                if (FAILED(buffer->Lock(&data, nullptr, &size))) continue;
+                if (size >= 3840u * 2160u * 4) {
+                    const BYTE* centre = data + (1080u * 3840u + 1920u) * 4;
+                    found = centre[0] == 0xff && centre[1] == 0 && centre[2] == 0;
+                }
+                buffer->Unlock();
+            }
+        }
+        require(found, "4K source reader receives a 3840x2160 frame");
+        reader.Reset(); activate.Reset(); source.Reset(); factory.Reset();
+        FreeLibrary(sourceModule);
+    }
+    writer.close();
 }
 
 static void readSourceFrame() {
@@ -272,6 +321,7 @@ int wmain() {
         api.status(&stoppedFrames, &stoppedState);
         require(stoppedState == 0, "player reports stopped");
         requireHr(api.close(), "close bridge");
+        testFourKSource(dir);
         require(FAILED(api.play(L"Z:\\definitely-missing.mp4", 0, 0, 0)), "reject missing video file");
     }
 

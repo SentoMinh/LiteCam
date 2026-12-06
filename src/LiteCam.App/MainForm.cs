@@ -5,19 +5,22 @@ using System.Runtime.InteropServices;
 namespace LiteCam.App;
 internal sealed class MainForm:Form {
  readonly AppSettings settings;readonly SettingsStore store;readonly ModeController controller=new();
- readonly ComboBox mode=Choice("Virtual Camera","VRChat OSC"),kind=Choice("Video file","VDO.Ninja","Phone video"),profile=Choice("640 × 480 · low load","1280 × 720 · HD"),fps=Choice("30 FPS","15 FPS"),rotation=Choice("0°","90°","180°","270°");
+ readonly ComboBox mode=Choice("Virtual Camera","VRChat OSC"),kind=Choice("Video file","VDO.Ninja","Phone video"),profile=Choice("640 × 480 · low load","1280 × 720 · HD","1920 × 1080 · Full HD","3840 × 2160 · 4K · heavy"),fps=Choice("30 FPS","15 FPS"),rotation=Choice("0°","90°","180°","270°");
  readonly TextBox source=new(){Dock=DockStyle.Fill},phone=new(){Dock=DockStyle.Fill},destination=new(){Dock=DockStyle.Fill};
  readonly NumericUpDown listenPort=new(){Minimum=1,Maximum=65535,Value=49983,Width=110},destinationPort=new(){Minimum=1,Maximum=65535,Value=9000,Width=110};
  readonly CheckBox loop=new(){Text="Loop video",AutoSize=true},mirror=new(){Text="Mirror output",AutoSize=true},preview=new(){Text="Preview (uses more resources)",AutoSize=true};
  readonly Button start=new(){Text="Start camera",AutoSize=true,BackColor=Color.FromArgb(22,112,92),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(18,7,18,7)},browse=new(){Text="Browse…",AutoSize=true};
  readonly Label status=new(){Text="Stopped · choose a source to begin",AutoSize=true,MaximumSize=new Size(740,0)},metrics=new(){AutoSize=true,ForeColor=Color.DimGray},hint=new(){AutoSize=true,MaximumSize=new Size(710,0)};
  readonly TableLayoutPanel cameraPanel=Grid(),oscPanel=Grid();
+ readonly Button installButton=new(){Text="Install camera",AutoSize=true,Padding=new Padding(6,4,6,4)},removeButton=new(){Text="Remove camera",AutoSize=true,Padding=new Padding(6,4,6,4)},setupLogButton=new(){Text="Setup log",AutoSize=true,Padding=new Padding(6,4,6,4)};
+ readonly Label cameraState=new(){AutoSize=true,Margin=new Padding(4,8,10,4),ForeColor=Color.DimGray};
+ const long FrameFileBytes=66355264;
  readonly TableLayoutPanel sourceHost=new(){Dock=DockStyle.Top,ColumnCount=1,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=Padding.Empty};
  readonly PictureBox picture=new(){Size=new Size(320,180),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(25,28,30),Visible=false};
  readonly System.Windows.Forms.Timer timer=new(){Interval=200};readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="LiteCam"};
  CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,pendingModeChange;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
  public MainForm(SettingsStore store){
-  this.store=store;settings=store.Load(out var warning);
+  this.store=store;settings=store.Load(out var warning);profile.Width=200;
   Text="LiteCam";Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(248,249,250);ForeColor=Color.FromArgb(30,35,38);ClientSize=new Size(810,730);MinimumSize=new Size(700,650);StartPosition=FormStartPosition.CenterScreen;
   var root=new TableLayoutPanel {Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(26),ColumnCount=1,RowCount=9};root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
   for(int i=0;i<9;i++)root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -32,19 +35,21 @@ internal sealed class MainForm:Form {
   sourceHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
   sourceHost.Controls.Add(cameraPanel,0,0);root.Controls.Add(sourceHost);
   root.Controls.Add(hint);root.Controls.Add(Flow(start,Button("Minimize to tray",()=>{tray.Visible=true;Hide();}),Button("Phone setup",ShowHelp)));
-  root.Controls.Add(Flow(Button("Install camera",async()=>await Install(false)),Button("Remove camera",async()=>await Install(true))));
+  installButton.Click+=async(_,_)=>await Install(false);removeButton.Click+=async(_,_)=>await Install(true);setupLogButton.Click+=(_,_)=>OpenSetupLog();
+  root.Controls.Add(Flow(installButton,removeButton,setupLogButton,cameraState));
   var bottom=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Dock=DockStyle.Fill,Margin=new Padding(0,14,0,0)};bottom.Controls.Add(status);bottom.Controls.Add(metrics);bottom.Controls.Add(picture);root.Controls.Add(bottom);
-  mode.SelectedIndex=(int)settings.Mode;kind.SelectedItem=settings.SourceKind;source.Text=settings.Source;profile.SelectedIndex=settings.Width==1280?1:0;fps.SelectedIndex=settings.Fps==15?1:0;rotation.SelectedIndex=settings.Rotation/90;loop.Checked=settings.Loop;mirror.Checked=settings.Mirror;preview.Checked=settings.Preview;phone.Text=settings.PhoneAddress;listenPort.Value=settings.ListenPort;destination.Text=settings.DestinationAddress;destinationPort.Value=settings.DestinationPort;
+  mode.SelectedIndex=(int)settings.Mode;kind.SelectedItem=settings.SourceKind;source.Text=settings.Source;profile.SelectedIndex=settings.Width switch{3840=>3,1920=>2,1280=>1,_=>0};fps.SelectedIndex=settings.Fps==15?1:0;rotation.SelectedIndex=settings.Rotation/90;loop.Checked=settings.Loop;mirror.Checked=settings.Mirror;preview.Checked=settings.Preview;phone.Text=settings.PhoneAddress;listenPort.Value=settings.ListenPort;destination.Text=settings.DestinationAddress;destinationPort.Value=settings.DestinationPort;
   mode.SelectedIndexChanged+=async(_,_)=>{if(loading)return;ReadControls();Save();ShowMode();if(busy){pendingModeChange=true;return;}if(controller.IsRunning)await Apply(true);};
   kind.SelectedIndexChanged+=(_,_)=>{if(loading)return;RememberSource();settings.SourceKind=kind.Text;source.Text=kind.Text=="Video file"?settings.VideoPath:settings.ReceiverUrl;ReadControls();Save();ShowMode();};
   browse.Click+=(_,_)=>{using var file=new OpenFileDialog{Filter="Video files|*.mp4;*.mov;*.m4v;*.wmv;*.avi;*.mkv;*.webm|All files|*.*"};if(file.ShowDialog(this)==DialogResult.OK){source.Text=file.FileName;ReadControls();Save();}};
   source.Leave+=(_,_)=>{ReadControls();Save();};phone.Leave+=(_,_)=>{ReadControls();Save();};destination.Leave+=(_,_)=>{ReadControls();Save();};
   foreach(var check in new[]{loop,mirror,preview})check.CheckedChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
   foreach(var box in new[]{profile,fps,rotation})box.SelectedIndexChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
+  profile.SelectedIndexChanged+=(_,_)=>{if(!loading&&profile.SelectedIndex==3)status.Text="4K output selected: heavy on CPU and memory. Use 1080p or lower if the camera stutters.";};
   listenPort.ValueChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};destinationPort.ValueChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
   start.Click+=async(_,_)=>await Apply(!controller.IsRunning);
   tray.DoubleClick+=(_,_)=>Restore();var menu=new ContextMenuStrip();menu.Items.Add("Open LiteCam",null,(_,_)=>Restore());menu.Items.Add("Exit",null,(_,_)=>Close());tray.ContextMenuStrip=menu;
-  timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;
+  timer.Tick+=(_,_)=>TickStatus();timer.Start();FormClosing+=ClosingAsync;loading=false;ShowMode();if(warning!=null)status.Text=warning;RefreshCameraState();
  }
  static ComboBox Choice(params string[] values){var c=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=185};c.Items.AddRange(values);c.SelectedIndex=0;return c;}
  static TableLayoutPanel Grid(){var g=new TableLayoutPanel{AutoSize=true,Dock=DockStyle.Top,ColumnCount=2,Margin=new Padding(0,4,0,8)};g.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,155));g.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return g;}
@@ -52,9 +57,9 @@ internal sealed class MainForm:Form {
  static void AddRow(TableLayoutPanel panel,string title,Control control){int row=panel.RowCount++;panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));panel.Controls.Add(new Label{Text=title,AutoSize=true,Margin=new Padding(0,8,8,8)},0,row);panel.Controls.Add(control,1,row);}
  static Button Button(string text,Action action){var b=new Button{Text=text,AutoSize=true,Padding=new Padding(6,4,6,4)};b.Click+=(_,_)=>action();return b;}
  void RememberSource(){if(settings.SourceKind=="Video file")settings.VideoPath=source.Text.Trim();else settings.ReceiverUrl=source.Text.Trim();}
- void ReadControls(){if(loading)return;settings.Mode=(OutputMode)mode.SelectedIndex;settings.SourceKind=kind.Text;settings.Source=source.Text.Trim();RememberSource();settings.Width=profile.SelectedIndex==1?1280:640;settings.Height=profile.SelectedIndex==1?720:480;settings.Fps=fps.SelectedIndex==1?15:30;settings.Rotation=rotation.SelectedIndex*90;settings.Loop=loop.Checked;settings.Mirror=mirror.Checked;settings.Preview=preview.Checked;settings.PhoneAddress=phone.Text.Trim();settings.ListenPort=(int)listenPort.Value;settings.DestinationAddress=destination.Text.Trim();settings.DestinationPort=(int)destinationPort.Value;}
+ void ReadControls(){if(loading)return;settings.Mode=(OutputMode)mode.SelectedIndex;settings.SourceKind=kind.Text;settings.Source=source.Text.Trim();RememberSource();settings.Width=profile.SelectedIndex==3?3840:profile.SelectedIndex==2?1920:profile.SelectedIndex==1?1280:640;settings.Height=profile.SelectedIndex==3?2160:profile.SelectedIndex==2?1080:profile.SelectedIndex==1?720:480;settings.Fps=fps.SelectedIndex==1?15:30;settings.Rotation=rotation.SelectedIndex*90;settings.Loop=loop.Checked;settings.Mirror=mirror.Checked;settings.Preview=preview.Checked;settings.PhoneAddress=phone.Text.Trim();settings.ListenPort=(int)listenPort.Value;settings.DestinationAddress=destination.Text.Trim();settings.DestinationPort=(int)destinationPort.Value;}
  void Save(){try{store.Save(settings);}catch(Exception e)when(e is IOException or UnauthorizedAccessException){status.Text="Could not save settings: "+e.Message;}}
- void ShowMode(){bool isCamera=mode.SelectedIndex==0;cameraPanel.Visible=isCamera;oscPanel.Visible=!isCamera;var active=isCamera?(Control)cameraPanel:oscPanel;if(sourceHost.Controls.Count==0||sourceHost.Controls[0]!=active){sourceHost.Controls.Clear();sourceHost.Controls.Add(active,0,0);}browse.Enabled=kind.Text=="Video file";hint.Text=isCamera?"Choose LiteCam in Discord or another app's camera settings. Phone video uses a VDO.Ninja receiver link. Format changes take effect after Stop / Start.":"Open iFacialMocap on your iPhone. Set its destination to this PC and the receive port above. Enable OSC and native face tracking on your VRChat avatar. Your whole face must be visible.";start.Text=controller.IsRunning?"Stop":isCamera?"Start camera":"Start OSC";}
+ void ShowMode(){bool isCamera=mode.SelectedIndex==0;cameraPanel.Visible=isCamera;oscPanel.Visible=!isCamera;var active=isCamera?(Control)cameraPanel:oscPanel;if(sourceHost.Controls.Count==0||sourceHost.Controls[0]!=active){sourceHost.Controls.Clear();sourceHost.Controls.Add(active,0,0);}browse.Enabled=kind.Text=="Video file";hint.Text=isCamera?"Choose LiteCam in Discord or another app's camera settings. Phone video uses a VDO.Ninja receiver link. Format changes take effect after Stop / Start. The output uses the selected profile; larger sources are scaled to it.":"Open iFacialMocap on your iPhone. Set its destination to this PC and the receive port above. Enable OSC and native face tracking on your VRChat avatar. Your whole face must be visible.";start.Text=controller.IsRunning?"Stop":isCamera?"Start camera":"Start OSC";}
  async Task Apply(bool run){
   if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;SetConfig(false);browse.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
   try{
@@ -69,7 +74,7 @@ internal sealed class MainForm:Form {
  void Restore(){Show();WindowState=FormWindowState.Normal;Activate();tray.Visible=false;}
  void TickStatus(){
   if(!busy){if(camera!=null&&controller.IsRunning)status.Text=camera.Status;if(osc!=null&&controller.IsRunning)status.Text=$"{osc.Status} · received {osc.Received:N0} / sent {osc.Sent:N0}";}
-  var now=DateTime.UtcNow;if((now-lastMetric).TotalSeconds>=1){using var p=Process.GetCurrentProcess();double cpu=(p.TotalProcessorTime-lastCpu).TotalSeconds/(now-lastMetric).TotalSeconds/Environment.ProcessorCount*100;lastCpu=p.TotalProcessorTime;lastMetric=now;metrics.Text=$"App CPU {cpu:F1}%   ·   App memory {p.WorkingSet64/1048576d:F0} MB   ·   Camera host/browser usage is additional";}
+  var now=DateTime.UtcNow;if((now-lastMetric).TotalSeconds>=1){using var p=Process.GetCurrentProcess();double cpu=(p.TotalProcessorTime-lastCpu).TotalSeconds/(now-lastMetric).TotalSeconds/Environment.ProcessorCount*100;lastCpu=p.TotalProcessorTime;lastMetric=now;RefreshCameraState();metrics.Text=$"App CPU {cpu:F1}%   ·   App memory {p.WorkingSet64/1048576d:F0} MB   ·   Camera host/browser usage is additional";}
   picture.Visible=preview.Checked&&mode.SelectedIndex==0&&controller.IsRunning;
   if(!picture.Visible||!Visible||WindowState==FormWindowState.Minimized||camera==null)return;
   int width=settings.Width,height=settings.Height;
@@ -78,11 +83,49 @@ internal sealed class MainForm:Form {
  }
  void ClearPreview(){picture.Image=null;frame?.Dispose();frame=null;if(pixels!=IntPtr.Zero){Marshal.FreeHGlobal(pixels);pixels=IntPtr.Zero;}}
  async Task Install(bool remove){
+  string action=remove?"Remove camera":"Install camera";
   if(busy||controller.IsRunning){status.Text="Stop output before installing or removing the camera.";return;}
   string script=Path.Combine(AppContext.BaseDirectory,"scripts",remove?"remove-camera.ps1":"install-camera.ps1");
   if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return;}
-  try{string sid=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??"";string arguments="-NoProfile -ExecutionPolicy Bypass -File \""+script+"\""+(remove||sid==""?"":" -UserSid \""+sid+"\"");var info=new ProcessStartInfo("powershell.exe"){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden,Arguments=arguments};using var p=Process.Start(info)!;await p.WaitForExitAsync();status.Text=p.ExitCode==0?(remove?"Camera removed":"Camera installed. You can now start a source."):"Camera setup failed. See the setup log or run the setup script for details.";}
-  catch(Exception e){status.Text="Camera setup: "+e.Message;}
+  busy=true;installButton.Enabled=false;removeButton.Enabled=false;
+  try{
+   string sid=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??"";
+   string arguments="-NoProfile -ExecutionPolicy Bypass -File \""+script+"\"";
+   if(!remove&&sid.Length>0)arguments+=" -UserSid \""+sid+"\"";
+   var info=new ProcessStartInfo("powershell.exe"){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden,Arguments=arguments};
+   using var p=Process.Start(info)!;
+   await p.WaitForExitAsync();
+   int code=p.ExitCode;
+   if(remove){
+    if(code==0)status.Text="Camera removed. Other cameras were not changed.";
+    else if(code==2)status.Text="Camera was unregistered, but some files are still in use. Close Discord/camera apps, then press Remove camera again to clean up.";
+    else ShowSetupLog("Remove camera failed (exit "+code+")");
+   }else{
+    if(code==0)status.Text="Camera installed. Start a source, then select LiteCam in Discord; restart Discord if it does not appear.";
+    else ShowSetupLog("Install camera failed (exit "+code+")");
+   }
+  }catch(Exception e){status.Text=action+": "+e.Message;}
+  finally{busy=false;RefreshCameraState();}
+ }
+ static string SetupLogPath()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LiteCam-setup.log");
+ static string? ReadSetupLogTail(){try{var lines=File.ReadAllLines(SetupLogPath());return lines.Length==0?"(empty setup log)":string.Join(Environment.NewLine,lines.Skip(Math.Max(0,lines.Length-14)));}catch{return null;}}
+ void OpenSetupLog(){string path=SetupLogPath();if(!File.Exists(path)){status.Text="No camera setup log has been written yet.";return;}try{Process.Start(new ProcessStartInfo("notepad.exe","\""+path+"\""){UseShellExecute=true});}catch(Exception e){status.Text="Could not open setup log: "+e.Message;}}
+ void ShowSetupLog(string title){string path=SetupLogPath();string text=ReadSetupLogTail()??("Could not read the setup log at "+path+".");MessageBox.Show(this,text+Environment.NewLine+Environment.NewLine+"Log: "+path,title,MessageBoxButtons.OK,MessageBoxIcon.Error);status.Text=title+". Click Setup log for details.";}
+ void RefreshCameraState(){
+  const string clsidPath=@"SOFTWARE\Classes\CLSID\{595169C8-9647-47DA-A2DF-1379FDAF8347}";
+  string? dll=null;try{using var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(clsidPath+@"\InprocServer32");dll=key?.GetValue(null) as string;}catch{}
+  string data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LiteCam");
+  bool files=Directory.Exists(data);bool keyOk=!string.IsNullOrWhiteSpace(dll)&&File.Exists(dll);
+  long frames=0;try{var info=new FileInfo(Path.Combine(data,"frames.bin"));if(info.Exists)frames=info.Length;}catch{}
+  bool framesOk=frames==FrameFileBytes;
+  if(controller.IsRunning){cameraState.Text="Camera: installed · output running";cameraState.ForeColor=Color.SeaGreen;}
+  else if(keyOk&&framesOk){cameraState.Text="Camera: installed";cameraState.ForeColor=Color.SeaGreen;}
+  else if(keyOk){cameraState.Text="Camera: installed · buffer needs repair";cameraState.ForeColor=Color.DarkOrange;}
+  else if(files){cameraState.Text="Camera: not registered · files remain";cameraState.ForeColor=Color.DarkOrange;}
+  else{cameraState.Text="Camera: not installed";cameraState.ForeColor=Color.DimGray;}
+  installButton.Text=keyOk||files?"Repair camera":"Install camera";
+  installButton.Enabled=!busy&&!controller.IsRunning;
+  removeButton.Enabled=!busy&&!controller.IsRunning&&(keyOk||files);
  }
  void ShowHelp()=>MessageBox.Show(this,"CAMERA MODE\nSelect a file, or open vdo.ninja on your phone, publish its camera, and paste the receiver/view link here. Start LiteCam and select it in Discord or another camera app.\n\nOSC MODE\nInstall iFacialMocap on an iPhone with TrueDepth. Use the same reachable Wi-Fi network. Enter the phone's IP here, and set the phone app's destination to this PC, port 49983. Allow local-network access. Enable OSC in VRChat and use an avatar with Face Tracking / Use All Tracking Keys.\n\nPC addresses: "+string.Join(", ",System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName()).Where(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork))+"\n\nSwitching output stops the previous pipeline. You may also need to switch phone apps. A VR headset covering your face prevents this iPhone tracking method. No video-to-expression inference runs on your PC.","Phone setup",MessageBoxButtons.OK,MessageBoxIcon.Information);
  async void ClosingAsync(object? sender,FormClosingEventArgs e){if(allowClose)return;e.Cancel=true;if(busy)return;busy=true;timer.Stop();try{await controller.StopAsync();}catch{}ReadControls();Save();ClearPreview();tray.Visible=false;tray.Dispose();timer.Dispose();allowClose=true;Close();}

@@ -20,7 +20,7 @@ public sealed class AppSettings {
  public int DestinationPort {get;set;}=9000;
  public float[] Neutral {get;set;}=new float[102];
  public void Normalize(){
-  if((Width!=640||Height!=480)&&(Width!=1280||Height!=720)){Width=640;Height=480;}
+  if((Width!=640||Height!=480)&&(Width!=1280||Height!=720)&&(Width!=1920||Height!=1080)&&(Width!=3840||Height!=2160)){Width=640;Height=480;}
   if(Fps!=15&&Fps!=30) Fps=30;
   if(Rotation is not (0 or 90 or 180 or 270))Rotation=0;
   if(!Enum.IsDefined(Mode))Mode=OutputMode.Camera;

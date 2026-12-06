@@ -16,7 +16,7 @@ inline HRESULT fitFrame(const BYTE* input, int w, int h, int stride, bool rgba, 
     const int dh = std::max(1, std::min(oh, ow*rh/rw));
     const int left = (ow-dw)/2, top = (oh-dh)/2;
     std::fill_n(output, ow*oh, 0xff000000u);
-    std::array<int,1280> xs;
+    std::array<int,3840> xs;
     if (dw > int(xs.size())) return E_INVALIDARG;
     for (int dx = 0; dx < dw; ++dx) {
         const int px = mirror ? dw-1-dx : dx;

@@ -14,6 +14,14 @@ if ($LASTEXITCODE) { throw "dotnet publish failed ($LASTEXITCODE)." }
 
 Copy-Item (Join-Path $root 'build\LiteCamBridge.dll') $app -Force
 Copy-Item (Join-Path $root 'build\LiteCamSource.dll') $app -Force
+$expectedFrameSize = 66355264
+$installer = Get-Content -Raw (Join-Path $root 'scripts\install-camera.ps1')
+if ($installer -notmatch ('\$frameSize = ' + $expectedFrameSize)) { throw "install-camera.ps1 frame size does not match native SharedFrames ($expectedFrameSize)." }
+$smokeSource = Get-Content -Raw (Join-Path $root 'src\LiteCam.App\NativeSmoke.cs')
+if ($smokeSource -notmatch [regex]::Escape("$expectedFrameSize")) { throw "NativeSmoke.cs frame size does not match native SharedFrames ($expectedFrameSize)." }
+$mainSource = Get-Content -Raw (Join-Path $root 'src\LiteCam.App\MainForm.cs')
+if ($mainSource -notmatch [regex]::Escape("FrameFileBytes=$expectedFrameSize")) { throw "MainForm.cs frame size does not match native SharedFrames ($expectedFrameSize)." }
+if ((Get-FileHash (Join-Path $app 'LiteCamSource.dll')).Hash -ne (Get-FileHash (Join-Path $root 'build\LiteCamSource.dll')).Hash) { throw "Packaged LiteCamSource.dll does not match the native build." }
 Copy-Item (Join-Path $root 'build\LiteCamProbe.exe') $app -Force
 $scripts = Join-Path $app 'scripts'
 New-Item -ItemType Directory -Force -Path $scripts | Out-Null

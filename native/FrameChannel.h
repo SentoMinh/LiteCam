@@ -2,7 +2,7 @@
 #include "Common.h"
 #include <filesystem>
 
-constexpr size_t MaxPixels = 1280 * 720;
+constexpr size_t MaxPixels = 3840 * 2160;
 constexpr ULONGLONG StaleMs = 1500;
 struct FrameSlot {
     alignas(8) volatile LONG64 sequence;
@@ -16,7 +16,7 @@ struct SharedFrames {
     FrameSlot slots[2];
 };
 // The installer provisions this exact byte size; NativeTests verifies the layout.
-static_assert(sizeof(SharedFrames) == 7372864, "update install-camera.ps1 frame size");
+static_assert(sizeof(SharedFrames) == 66355264, "update install-camera.ps1 frame size");
 
 // The installer provisions this fixed-size file beside the registered DLL. Only its
 // data is writable by the publishing user. Frame Server maps it read-only in session 0.

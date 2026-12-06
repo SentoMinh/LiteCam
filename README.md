@@ -30,9 +30,9 @@ Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native bu
 ## First run
 
 1. Start `LiteCam.exe`.
-2. Press **Install camera** and approve the UAC prompt once. This copies `LiteCamSource.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts write access to `frames.bin`, and registers the COM media source. It does not touch OBS or any other camera.
+2. Press **Install camera** and approve the UAC prompt once. If old camera files remain, the button reads **Repair camera**; the app shows whether the camera is installed, not registered, or has an outdated frame buffer. **Setup log** opens `C:\ProgramData\LiteCam-setup.log`. This copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, and registers the COM media source. It does not touch OBS or any other camera.
 3. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
-4. In Discord (or another camera consumer), select **LiteCam Windows Virtual Camera**. The virtual camera is created by **Start camera** and removed by **Stop**; a consumer still holding it sees the device disappear. While it is running, source loss produces black after 1.5 seconds. Installed-consumer and Discord behavior were not tested here (see `docs/verification.md`).
+4. In Discord (or another camera consumer), select **LiteCam Windows Virtual Camera**. The virtual camera is created by **Start camera** and removed by **Stop**; a consumer still holding it sees the device disappear. While it is running, source loss produces black after 1.5 seconds. Restart Discord if LiteCam does not appear after installation. Installed-consumer and Discord behavior were not tested here (see `docs/verification.md`).
 5. To remove it later, press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
 
 The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.
@@ -43,7 +43,7 @@ The camera writes a bounded two-slot shared frame file. Frame Server maps it rea
 - **VDO.Ninja / Phone video** — loads the receiver page in an isolated, muted, no-host-object WebView2. Only HTTPS `vdo.ninja`/`www.vdo.ninja` **view** links (not publishing links) are accepted. Remote content cannot call native functions. Raw RGBA frames travel through one bounded shared buffer with one in-flight frame.
 - The app never opens a physical camera for VDO.Ninja and does not request microphone access.
 
-Output profiles are 640×480 or 1280×720, at 30 or 15 FPS. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder.
+Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 30 or 15 FPS. The 4K preset is marked heavy: it uses a much larger frame buffer and measured ~37% CPU / 1.46 GB in the benchmark. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder. Larger sources are scaled to the selected output profile; selecting a profile does not make the source decode cheaper.
 
 ## VRChat OSC
 

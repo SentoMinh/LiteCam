@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param([int]$Seconds = 30,[string]$Video)
+param([int]$Seconds = 30,[string]$Video,[int]$Width = 640,[int]$Height = 480)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
-$arguments = @('run','--project',(Join-Path $root 'src\LiteCam.App'),'-c','Release','--','--native-smoke','--seconds',$Seconds)
+$arguments = @('run','--project',(Join-Path $root 'src\LiteCam.App'),'-c','Release','--','--native-smoke','--seconds',$Seconds,'--width',$Width,'--height',$Height)
 if ($Video) { $arguments += @('--video',$Video) }
 Push-Location $root
 try {
