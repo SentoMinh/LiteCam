@@ -45,6 +45,10 @@ Closing the window with **X** hides LiteCam in the notification area and keeps t
 
 A normal launch creates or refreshes a per-user shortcut named **LiteCam** at `%APPDATA%\Microsoft\Windows\Start Menu\Programs\LiteCam.lnk`, so typing "LiteCam" in the Start menu search finds it. The shortcut points at the running copy and is updated if the app folder moves. UI-smoke and CLI modes do not create it.
 
+## Sharing
+
+The release zip can be extracted and run anywhere. To share one file, use `LiteCam-Setup-<version>.exe` from the GitHub release. It is a self-contained setup that installs the full app for the current user to `%LOCALAPPDATA%\Programs\LiteCam`, starts it, and does not require a separate .NET install. Close LiteCam from the tray before running the setup again. Settings live in `%LOCALAPPDATA%\LiteCam`, so reinstalling keeps them. To remove the app later, exit LiteCam, choose **Camera** > **Remove camera**, then delete the install folder and the `LiteCam.lnk` shortcut.
+
 ## Camera sources
 
 - **Video file** — decoded through Media Foundation, scaled inside the reader before RGB32 readback, looped, aspect-preserved with letterboxing, and supports 0/90/180/270 rotation and mirror. Unsupported codecs report an error; supported codecs are whatever Media Foundation can decode on the machine (the tested sample is H.264). The default reader path keeps 30 FPS at 480p for ~1% CPU; a 4500×3000 source measured ~27 FPS and 1.1 GB, so 4K files are a known heavy case.
@@ -100,6 +104,8 @@ dotnet run --project src/LiteCam.App -c Release -- --ui-smoke
 ```
 
 `scripts/smoke.ps1` runs native, core, UI, synthetic WebView2, and synthetic VDO.Ninja checks. It does not install the camera or require elevation. Camera consumer tests (`build\LiteCamProbe.exe`) require the camera to be installed and will report `ERROR_NOT_FOUND` before installation.
+
+`scripts\package.ps1 -Version <version>` produces the self-contained folder and zip; `scripts\build-setup.ps1 -Version <version>` then wraps that zip into the single-file setup executable and SHA-256 file.
 
 ## Limitations
 

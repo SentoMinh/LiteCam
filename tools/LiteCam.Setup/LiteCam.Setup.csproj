@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>LiteCam-Setup</AssemblyName>
+    <RootNamespace>LiteCam.Setup</RootNamespace>
+    <Version>1.0.5</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>None</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="$(PayloadZip)" LogicalName="LiteCam.Payload.zip" Condition="Exists('$(PayloadZip)')" />
+  </ItemGroup>
+  <Target Name="RequirePayload" BeforeTargets="PrepareForBuild" Condition="'$(PayloadZip)' == ''">
+    <Error Text="PayloadZip must point to dist\LiteCam-win-x64.zip. Use scripts\build-setup.ps1." />
+  </Target>
+</Project>

@@ -22,6 +22,7 @@ Measured on Windows 11 26H2 (build 26300), .NET SDK 10.0.404, Visual Studio 2022
 | Close to tray | Real title-bar **X** click while a 1280×720 H.264 file was running | Window hidden (`MainWindowHandle 0`), process stayed alive, tray icon shown; `LiteCamProbe` read **31 frames while hidden**, so capture continued |
 | Tray Exit | Right-clicked the LiteCam tray icon and chose **Exit** | Process exited; the probe returned **0x80070490**, so the virtual camera was removed |
 | Start Menu shortcut | Normal launch, then `Get-StartApps`; also ran `--ui-smoke` after deleting the link | Created `LiteCam.lnk` targeting the app; `Get-StartApps` lists **LiteCam**; the smoke run left the link absent |
+| Single-file setup | Ran `LiteCam-Setup-1.0.5.exe` (61.9 MB) with LiteCam closed | Installed **288 files / 119.7 MB** to `%LOCALAPPDATA%\Programs\LiteCam`, started 1.0.5; the Start Menu target and `Get-StartApps` point to the installed copy; probe reads frames |
 | Update download path | `LiteCam.exe --update-download` against a local GitHub-release mock | Checked v9.9.9, downloaded zip, verified SHA-256, extracted files |
 | Live GitHub update check | 1.0.4 binary `--check-updates` against public `v1.0.5` | Found v1.0.5 and the release asset URLs |
 | Live GitHub update download | 1.0.4 binary `--update-download` | Downloaded the public v1.0.5 asset, verified SHA-256, extracted LiteCam **1.0.5.0** |
