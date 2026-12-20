@@ -67,18 +67,27 @@ public:
             InterlockedExchange64(&slot.sequence, 0);
         }
     }
-    void publish(const uint32_t* pixels, int w, int h) {
+    // Producer writes directly into the inactive slot, then flips current in one place.
+    template <class Writer>
+    void write(int w, int h, Writer&& writer) {
         const int index = data_->current == 0 ? 1 : 0;
         auto& slot = data_->slots[index];
         InterlockedIncrement64(&slot.sequence);
+        writer(slot.pixels);
         slot.width = w; slot.height = h; slot.updated = GetTickCount64();
-        std::memcpy(slot.pixels, pixels, size_t(w)*h*4);
+        MemoryBarrier();
         InterlockedIncrement64(&slot.sequence);
         InterlockedExchange(&data_->current, index);
     }
-    bool copy(uint32_t* pixels, size_t capacityPixels, int& w, int& h) const {
+    void publish(const uint32_t* pixels, int w, int h) {
+        write(w, h, [&](uint32_t* dst) { std::memcpy(dst, pixels, size_t(w)*h*4); });
+    }
+    // Zero-copy read: the callback reads the published slot directly. The sequence is
+    // rechecked after the callback; a torn read (producer lapped the reader) is retried.
+    template <class Consumer>
+    bool consume(Consumer&& consumer) const {
         if (!data_) return false;
-        for (int retry = 0; retry < 2; ++retry) {
+        for (int retry = 0; retry < 3; ++retry) {
             const LONG index = data_->current;
             if (index < 0 || index > 1) return false;
             MemoryBarrier();
@@ -87,12 +96,21 @@ public:
             MemoryBarrier();
             if ((before & 1) || before == 0) continue;
             const int sw = slot.width, sh = slot.height;
-            if (!validProfile(sw,sh,30) || size_t(sw)*sh > capacityPixels ||
+            if (!validProfile(sw,sh,30) || size_t(sw)*sh > MaxPixels ||
                 GetTickCount64() - slot.updated > StaleMs) return false;
-            std::memcpy(pixels, slot.pixels, size_t(sw)*sh*4);
+            consumer(slot.pixels, sw, sh);
             MemoryBarrier();
-            if (before == slot.sequence && data_->current >= 0) { w = sw; h = sh; return true; }
+            if (before == slot.sequence && data_->current >= 0) return true;
         }
         return false;
+    }
+    bool copy(uint32_t* pixels, size_t capacityPixels, int& w, int& h) const {
+        bool stored = false;
+        const bool stable = consume([&](const uint32_t* src, int sw, int sh) {
+            if (size_t(sw)*sh > capacityPixels) return;
+            std::memcpy(pixels, src, size_t(sw)*sh*4);
+            w = sw; h = sh; stored = true;
+        });
+        return stable && stored;
     }
 };

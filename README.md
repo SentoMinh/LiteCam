@@ -12,6 +12,7 @@ Exactly one pipeline runs at a time. Switching stops the old pipeline and releas
 - Windows 11 x64 (build 22000 or later for the virtual-camera API).
 - .NET 10 SDK and Visual Studio 2022 C++ Build Tools only when building from source.
 - WebView2 Runtime for VDO.Ninja mode. It is present with Microsoft Edge on Windows 11; the packaged app is self-contained for .NET.
+- A Direct3D 11-capable GPU with hardware video decode for the accelerated file path; Media Foundation CPU decode is the automatic fallback.
 - An iPhone with TrueDepth and iFacialMocap for OSC mode.
 - Administrator approval for the one-time **Install camera** action. The camera source must be registered under `HKLM` because Windows Frame Server runs in another session.
 
@@ -51,13 +52,13 @@ The release zip can be extracted and run anywhere. To share one file, use `LiteC
 
 ## Camera sources
 
-- **Video file** — decoded through Media Foundation, scaled inside the reader before RGB32 readback, looped, aspect-preserved with letterboxing, and supports 0/90/180/270 rotation and mirror. Unsupported codecs report an error; supported codecs are whatever Media Foundation can decode on the machine (the tested sample is H.264). The default reader path keeps 30 FPS at 480p for ~1% CPU; a 4500×3000 source measured ~27 FPS and 1.1 GB, so 4K files are a known heavy case.
+- **Video file** — decoded through Media Foundation, scaled before RGB32 readback, looped, aspect-preserved with letterboxing, and supports 0/90/180/270 rotation and mirror. When a hardware GPU is available, the bridge uses D3D11 hardware decode with GPU scaling and reuses a staging texture for readback; otherwise it falls back to CPU decode. Unsupported codecs report an error; supported codecs are whatever Media Foundation can decode on the machine (the tested sample is H.264). In the 1.1.0 benchmark, a 4500×3000 H.264 file ran at 30 FPS using 0.97% CPU (374 MB peak) at 640×480 and 1.92% CPU (429 MB peak) at 3840×2160, versus 24.3–38.5% CPU and 1.15–1.46 GB on the CPU path.
 - **Camera device** — enumerates Windows-visible cameras and capture cards through Media Foundation and opens the selected device only while started. This removes OBS for typical UVC/DirectShow devices. Cameras that Windows cannot enumerate still cannot be captured; OBS Virtual Camera is itself selectable, but then OBS must still be running.
 - **VDO.Ninja / Phone video** — loads the receiver page in an isolated, muted, no-host-object WebView2. Only HTTPS `vdo.ninja`/`www.vdo.ninja` **view** links (not publishing links) are accepted. Remote content cannot call native functions. Raw RGBA frames travel through one bounded shared buffer with one in-flight frame.
 - VDO.Ninja/Phone mode never opens a physical camera and requests no microphone. Camera-device mode opens only the selected device and mutes its audio.
 - While running, changing source, device, profile, FPS, rotation, mirror, or loop restarts the active source and keeps the virtual camera device available; output is briefly black during the switch.
 
-Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 15, 30, or 60 FPS. The 4K preset is marked heavy: it uses a much larger frame buffer and measured ~37% CPU / 1.46 GB in the benchmark. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder. Larger sources are scaled to the selected output profile; selecting a profile does not make the source decode cheaper.
+Output profiles are 640×480, 1280×720, 1920×1080, or 3840×2160, at 15, 30, or 60 FPS. The 4K preset uses a larger shared frame buffer and more GPU/memory; with hardware decode it measured 1.92% CPU and 429 MB peak at 30 FPS, while the CPU fallback measured 35.2% CPU and 1.39 GB. Format changes apply after Stop/Start. Preview is off by default and reads the same published frame; it does not start a second decoder. Larger sources are scaled to the selected output profile; selecting a profile does not make the source decode cheaper.
 
 ## VRChat OSC
 

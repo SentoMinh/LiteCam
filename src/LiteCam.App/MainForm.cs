@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 namespace LiteCam.App;
 internal sealed class MainForm:Form {
  readonly AppSettings settings;readonly SettingsStore store;readonly ModeController controller=new();
- readonly ComboBox mode=Choice("Virtual Camera","VRChat OSC"),kind=Choice("Video file","Camera device","VDO.Ninja","Phone video"),profile=Choice("640 × 480 · low load","1280 × 720 · HD","1920 × 1080 · Full HD","3840 × 2160 · 4K · heavy"),fps=Choice("60 FPS","30 FPS","15 FPS"),rotation=Choice("0°","90°","180°","270°");
+ readonly ComboBox mode=Choice("Virtual Camera","VRChat OSC"),kind=Choice("Video file","Camera device","VDO.Ninja","Phone video"),profile=Choice("640 × 480 · low load","1280 × 720 · HD","1920 × 1080 · Full HD","3840 × 2160 · 4K"),fps=Choice("60 FPS","30 FPS","15 FPS"),rotation=Choice("0°","90°","180°","270°");
  readonly TextBox source=new(){Dock=DockStyle.Fill},phone=new(){Dock=DockStyle.Fill},destination=new(){Dock=DockStyle.Fill};
  readonly NumericUpDown listenPort=new(){Minimum=1,Maximum=65535,Value=49983,Width=110},destinationPort=new(){Minimum=1,Maximum=65535,Value=9000,Width=110};
  readonly CheckBox loop=new(){Text="Loop",AutoSize=true},mirror=new(){Text="Mirror",AutoSize=true},preview=new(){Text="Preview",AutoSize=true};
@@ -23,7 +23,7 @@ internal sealed class MainForm:Form {
  readonly TableLayoutPanel sourceHost=new(){Dock=DockStyle.Top,ColumnCount=1,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Margin=Padding.Empty};
  readonly PictureBox picture=new(){Size=new Size(320,180),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(25,28,30),Visible=false};
  readonly System.Windows.Forms.Timer timer=new(){Interval=200};readonly NotifyIcon tray=new(){Icon=SystemIcons.Application,Text="LiteCam"};readonly ToolTip tips=new(){AutoPopDelay=20000};
- CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,exiting,trayHintShown,pendingModeChange,cameraReady,updateBusy;GitHubUpdate? availableUpdate;string? appliedKey;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
+ CameraSession? camera;OscSession? osc;bool loading=true,busy,allowClose,exiting,trayHintShown,pendingModeChange,cameraReady,updateBusy;GitHubUpdate? availableUpdate;string? appliedKey;Bitmap? frame;IntPtr pixels;DateTime lastMetric=DateTime.UtcNow,lastCameraRefresh=DateTime.MinValue;TimeSpan lastCpu=Process.GetCurrentProcess().TotalProcessorTime;
  readonly bool hideOnClose=!Environment.GetCommandLineArgs().Contains("--ui-smoke");
  public MainForm(SettingsStore store){
   this.store=store;settings=store.Load(out var warning);profile.Width=170;fps.Width=76;rotation.Width=66;
@@ -63,7 +63,7 @@ internal sealed class MainForm:Form {
   foreach(var check in new[]{loop,mirror})check.CheckedChanged+=async(_,_)=>{if(!loading){ReadControls();Save();await RestartIfChanged();}};
   preview.CheckedChanged+=(_,_)=>{if(!loading){ReadControls();Save();}};
   foreach(var box in new[]{profile,fps,rotation})box.SelectedIndexChanged+=async(_,_)=>{if(!loading){ReadControls();Save();await RestartIfChanged();}};
-  profile.SelectedIndexChanged+=(_,_)=>{if(!loading&&profile.SelectedIndex==3)status.Text="4K output selected: heavy on CPU and memory. Use 1080p or lower if the camera stutters.";};
+  profile.SelectedIndexChanged+=(_,_)=>{if(!loading&&profile.SelectedIndex==3)status.Text="4K output selected: uses more GPU and memory. Use 1080p or lower if playback stutters.";};
   listenPort.ValueChanged+=async(_,_)=>{if(!loading){ReadControls();Save();await RestartIfChanged();}};destinationPort.ValueChanged+=async(_,_)=>{if(!loading){ReadControls();Save();await RestartIfChanged();}};
   start.Click+=async(_,_)=>await Apply(!controller.IsRunning);
   tray.DoubleClick+=(_,_)=>Restore();var menu=new ContextMenuStrip();menu.Items.Add("Open LiteCam",null,(_,_)=>Restore());menu.Items.Add("Check for updates",null,(_,_)=>_ = CheckUpdatesAsync(false));menu.Items.Add("Exit",null,(_,_)=>ExitApp());tray.ContextMenuStrip=menu;
@@ -92,7 +92,7 @@ internal sealed class MainForm:Form {
    if(run){if(settings.Mode==OutputMode.Camera){camera=new CameraSession(Clone());await controller.SwitchAsync(camera);}else{try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}osc=new OscSession(settings);await controller.SwitchAsync(osc);}}
    status.Text=run?"Started":"Stopped";if(run)MarkApplied();else appliedKey=null;
   }catch(Exception e){camera=null;osc=null;appliedKey=null;status.Text=e.Message;}
-  finally{busy=false;mode.Enabled=true;start.Enabled=true;SetSourceConfig(true);SetFormatConfig(!controller.IsRunning);ShowMode();browse.Enabled=kind.Text is "Video file" or "Camera device";if(pendingModeChange){pendingModeChange=false;if(controller.IsRunning){try{BeginInvoke(new Action(async()=>await Apply(true)));}catch(ObjectDisposedException){}}}}
+  finally{busy=false;mode.Enabled=true;start.Enabled=true;SetSourceConfig(true);SetFormatConfig(!controller.IsRunning);ShowMode();RefreshCameraState();browse.Enabled=kind.Text is "Video file" or "Camera device";if(pendingModeChange){pendingModeChange=false;if(controller.IsRunning){try{BeginInvoke(new Action(async()=>await Apply(true)));}catch(ObjectDisposedException){}}}}
  }
  AppSettings Clone()=>System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(settings))!;
  void SetSourceConfig(bool enabled){foreach(Control control in new Control[]{kind,source})control.Enabled=enabled;}
@@ -109,7 +109,7 @@ internal sealed class MainForm:Form {
  void ExitApp(){exiting=true;Close();}
  void TickStatus(){
   if(!busy){if(camera!=null&&controller.IsRunning)status.Text=camera.Status;if(osc!=null&&controller.IsRunning)status.Text=osc.Status;}
-  var now=DateTime.UtcNow;if((now-lastMetric).TotalSeconds>=1){using var p=Process.GetCurrentProcess();double cpu=(p.TotalProcessorTime-lastCpu).TotalSeconds/(now-lastMetric).TotalSeconds/Environment.ProcessorCount*100;lastCpu=p.TotalProcessorTime;lastMetric=now;RefreshCameraState();metrics.Text=$"App CPU {cpu:F1}%   ·   {p.WorkingSet64/1048576d:F0} MB";}
+  var now=DateTime.UtcNow;if((now-lastMetric).TotalSeconds>=1){using var p=Process.GetCurrentProcess();double cpu=(p.TotalProcessorTime-lastCpu).TotalSeconds/(now-lastMetric).TotalSeconds/Environment.ProcessorCount*100;lastCpu=p.TotalProcessorTime;lastMetric=now;if((now-lastCameraRefresh).TotalSeconds>=5)RefreshCameraState();metrics.Text=$"App CPU {cpu:F1}%   ·   {p.WorkingSet64/1048576d:F0} MB";}
   picture.Visible=preview.Checked&&mode.SelectedIndex==0&&controller.IsRunning;
   if(!picture.Visible||!Visible||WindowState==FormWindowState.Minimized||camera==null)return;
   int width=settings.Width,height=settings.Height;
@@ -150,6 +150,7 @@ internal sealed class MainForm:Form {
  void OpenSetupLog(){string path=SetupLogPath();if(!File.Exists(path)){status.Text="No camera setup log has been written yet.";return;}try{Process.Start(new ProcessStartInfo("notepad.exe","\""+path+"\""){UseShellExecute=true});}catch(Exception e){status.Text="Could not open setup log: "+e.Message;}}
  void ShowSetupLog(string title){string path=SetupLogPath();string text=ReadSetupLogTail()??("Could not read the setup log at "+path+".");MessageBox.Show(this,text+Environment.NewLine+Environment.NewLine+"Log: "+path,title,MessageBoxButtons.OK,MessageBoxIcon.Error);status.Text=title+". Click Setup log for details.";}
  void RefreshCameraState(){
+  lastCameraRefresh=DateTime.UtcNow;
   const string clsidPath=@"SOFTWARE\Classes\CLSID\{595169C8-9647-47DA-A2DF-1379FDAF8347}";
   string? dll=null;try{using var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(clsidPath+@"\InprocServer32");dll=key?.GetValue(null) as string;}catch{}
   string data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LiteCam");

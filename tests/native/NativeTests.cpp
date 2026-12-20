@@ -14,6 +14,7 @@
 #include "Common.h"
 #include "FrameChannel.h"
 #include "Transform.h"
+#include "CameraSource/MediaSupport.h"
 using Microsoft::WRL::ComPtr;
 
 static int failures = 0;
@@ -113,6 +114,64 @@ static void testFitFrame() {
         output.data(), 160, 90), "fitFrame letterboxes");
     require(output[0] == 0xff000000u, "letterbox is black");
     require((output[45 * 160 + 80] & 0x00ffffffu) == 0x000000ffu, "fitFrame keeps centre colour");
+}
+
+static void testNv12Conversion() {
+    bool allMatch = true;
+    for (int w : {640, 720, 1280, 1920, 642}) {
+        const int h = 6, pitch = w;
+        std::vector<uint32_t> pixels(size_t(w) * h);
+        uint32_t state = 0x12345678u;
+        for (auto& p : pixels) {
+            state = state * 1664525u + 1013904223u;
+            p = 0xff000000u | (state >> 8 & 0x00ffffffu);
+        }
+        std::vector<BYTE> yRef(size_t(pitch) * h), uvRef(size_t(pitch) * (h / 2));
+        std::vector<BYTE> ySimd(yRef.size()), uvSimd(uvRef.size());
+        convertNv12Scalar(pixels.data(), w, h, yRef.data(), uvRef.data(), pitch);
+        convertNv12(pixels.data(), w, h, ySimd.data(), uvSimd.data(), pitch);
+        if (yRef != ySimd || uvRef != uvSimd) allMatch = false;
+    }
+    require(allMatch, "SSE2 NV12 conversion matches scalar reference");
+}
+
+static void testFastFitFramePaths() {
+    // 4x4 source into 8x8: exact 1:1 two-times nearest scaling with white alpha.
+    std::vector<uint32_t> input(16);
+    for (int i = 0; i < 16; ++i) input[i] = 0x00112233u + uint32_t(i) * 0x00010101u;
+    std::vector<uint32_t> out(64);
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 4, 4, 16, false, 0, false, out.data(), 8, 8), "fitFrame scales up");
+    bool scaled = true;
+    for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+        const uint32_t expect = input[(y / 2) * 4 + (x / 2)] | 0xff000000u;
+        if (out[y * 8 + x] != expect) scaled = false;
+    }
+    require(scaled, "fitFrame scaled pixels match nearest neighbour");
+
+    // 4x4 source into 8x4: pillarbox, including the fast 1:1 copy path.
+    std::vector<uint32_t> pillar(32);
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 4, 4, 16, false, 0, false, pillar.data(), 8, 4), "fitFrame pillarboxes");
+    require(pillar[0] == 0xff000000u && pillar[7] == 0xff000000u, "fitFrame draws side bars");
+    require(pillar[2] == input[0] && pillar[5] == input[3] && pillar[8 + 5] == input[7], "fitFrame copies centre rows");
+
+    // Horizontal mirror in the 1:1 path.
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 4, 4, 16, false, 0, true, pillar.data(), 8, 4), "fitFrame mirrors");
+    require(pillar[2] == (input[3] | 0xff000000u) && pillar[5] == (input[0] | 0xff000000u), "fitFrame mirror reverses rows");
+
+    // RGBA browser input swaps to BGRA with opaque alpha (SIMD fast path and a scalar tail).
+    std::vector<uint32_t> rgba(16, 0x80102030u); // memory R=30 G=20 B=10
+    std::vector<uint32_t> rgbaOut(16);
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(rgba.data()), 4, 4, 16, true, 0, false, rgbaOut.data(), 4, 4), "fitFrame converts RGBA");
+    require(rgbaOut[5] == 0xff302010u, "fitFrame RGBA produces BGRA");
+    std::vector<uint32_t> rgbaWide(6 * 2, 0x80102030u + 0x00010101u);
+    std::vector<uint32_t> rgbaWideOut(6 * 2);
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(rgbaWide.data()), 6, 2, 24, true, 0, false, rgbaWideOut.data(), 6, 2), "fitFrame converts RGBA with scalar tail");
+    require(rgbaWideOut[5] == 0xff312111u && rgbaWideOut[11] == 0xff312111u, "fitFrame RGBA tail matches");
+
+    // 90 degree rotation preserves size swap and colour.
+    std::vector<uint32_t> rotated(16);
+    requireHr(fitFrame(reinterpret_cast<const BYTE*>(input.data()), 4, 4, 16, false, 90, false, rotated.data(), 4, 4), "fitFrame rotates 90 degrees");
+    require(rotated[0] == (input[12] | 0xff000000u) && rotated[15] == (input[3] | 0xff000000u), "fitFrame rotation maps corners");
 }
 
 struct BridgeApi {
@@ -294,6 +353,8 @@ int wmain() {
     testChannel(dir);
     testMissingFrames(dir);
     testFitFrame();
+    testFastFitFramePaths();
+    testNv12Conversion();
     std::printf("stage: bridge\n");
 
     BridgeApi api;

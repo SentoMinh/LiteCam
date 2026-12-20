@@ -14,7 +14,7 @@ try {
     function Compile([string]$name, [string[]]$sources, [string[]]$extra) {
         $inputs = @($sources | ForEach-Object {Join-Path $root $_})
         $flags = @('/nologo','/std:c++20','/EHsc','/permissive-','/W4','/wd4324','/O2','/MT','/utf-8','/DUNICODE','/D_UNICODE','/DNOMINMAX','/D_WIN32_WINNT=0x0A00',"/I$root\native","/Fe:$out\$name")
-        & cl @flags @inputs @extra '/link' '/INCREMENTAL:NO' 'mf.lib' 'mfplat.lib' 'mfuuid.lib' 'mfreadwrite.lib' 'mfsensorgroup.lib' 'ole32.lib' 'advapi32.lib' 'propsys.lib' 'runtimeobject.lib' 'shlwapi.lib' 'ksuser.lib' 'winmm.lib'
+        & cl @flags @inputs @extra '/link' '/INCREMENTAL:NO' 'mf.lib' 'mfplat.lib' 'mfuuid.lib' 'mfreadwrite.lib' 'mfsensorgroup.lib' 'd3d11.lib' 'dxgi.lib' 'ole32.lib' 'advapi32.lib' 'propsys.lib' 'runtimeobject.lib' 'shlwapi.lib' 'ksuser.lib' 'winmm.lib'
         if ($LASTEXITCODE) {throw "Compiling $name failed ($LASTEXITCODE)."}
     }
     Compile 'LiteCamProbe.exe' @('tests/native/Probe.cpp') @()

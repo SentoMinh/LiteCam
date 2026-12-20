@@ -3,6 +3,8 @@
 #include "Common.h"
 #include "FrameChannel.h"
 #include "Transform.h"
+#include <d3d11.h>
+#include <dxgi.h>
 #include <mfreadwrite.h>
 #include <timeapi.h>
 #include <atomic>
@@ -22,7 +24,6 @@ struct State {
     bool open = false;
     bool mfStarted = false;
     ComPtr<IMFVirtualCamera> camera;
-    std::vector<uint32_t> fitted;
     std::atomic<int64_t> frames{0};
     std::atomic<int> playerState{0};
     std::thread player;
@@ -44,6 +45,60 @@ bool skipVirtualCamera() {
     wchar_t buffer[8];
     return GetEnvironmentVariableW(L"LITECAM_NO_VCAM", buffer, static_cast<DWORD>(std::size(buffer))) != 0;
 }
+
+bool disableD3D() {
+    wchar_t buffer[8];
+    return GetEnvironmentVariableW(L"LITECAM_DISABLE_D3D", buffer, static_cast<DWORD>(std::size(buffer))) != 0;
+}
+
+// Hardware decode/scaling path: Media Foundation decodes into a D3D11 texture, the GPU video
+// processor scales and converts to RGB32, and the frame is copied to a reusable staging
+// texture for CPU readback into the shared camera slot. Falls back to the CPU reader if D3D
+// or any hardware step is unavailable.
+struct D3DReader {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    UINT resetToken = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    DXGI_FORMAT stagingFormat = DXGI_FORMAT_UNKNOWN;
+    UINT stagingWidth = 0, stagingHeight = 0;
+
+    bool create() {
+        D3D_FEATURE_LEVEL level{};
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+            D3D11_SDK_VERSION, &device, &level, &context);
+        if (FAILED(hr)) return false;
+        ComPtr<IDXGIDevice> dxgiDevice;
+        if (SUCCEEDED(device.As(&dxgiDevice))) {
+            ComPtr<IDXGIAdapter> adapter;
+            DXGI_ADAPTER_DESC desc{};
+            if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&desc)) &&
+                desc.VendorId == 0x1414) return false; // Microsoft Basic Render / WARP
+        }
+        ComPtr<ID3D10Multithread> multithread;
+        if (SUCCEEDED(device.As(&multithread))) multithread->SetMultithreadProtected(TRUE);
+        if (FAILED(MFCreateDXGIDeviceManager(&resetToken, &manager))) return false;
+        if (FAILED(manager->ResetDevice(device.Get(), resetToken))) return false;
+        return true;
+    }
+    bool ensureStaging(UINT width, UINT height, DXGI_FORMAT format) {
+        if (staging && stagingWidth == width && stagingHeight == height && stagingFormat == format) return true;
+        staging.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width; desc.Height = height; desc.MipLevels = 1; desc.ArraySize = 1;
+        desc.Format = format; desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+        stagingWidth = width; stagingHeight = height; stagingFormat = format;
+        return true;
+    }
+    void reset() {
+        staging.Reset(); manager.Reset(); context.Reset(); device.Reset();
+        stagingWidth = stagingHeight = 0; stagingFormat = DXGI_FORMAT_UNKNOWN;
+    }
+};
 
 HRESULT enumerateVideoDevices(std::vector<ComPtr<IMFActivate>>& devices) {
     devices.clear();
@@ -78,17 +133,12 @@ HRESULT deviceText(int index, REFGUID key, wchar_t* buffer, int capacity) {
     return S_OK;
 }
 
-void publishLocked(const uint32_t* pixels) {
-    if (state.open) {
-        state.channel.publish(pixels, state.width, state.height);
-        state.frames.fetch_add(1, std::memory_order_relaxed);
-    }
-}
-
 void publishBlackLocked() {
     if (!state.open) return;
-    std::fill_n(state.fitted.data(), size_t(state.width) * state.height, 0xff000000u);
-    publishLocked(state.fitted.data());
+    state.channel.write(state.width, state.height, [&](uint32_t* dst) {
+        std::fill_n(dst, size_t(state.width) * state.height, 0xff000000u);
+    });
+    state.frames.fetch_add(1, std::memory_order_relaxed);
 }
 
 void stopPlayerThread() {
@@ -101,7 +151,6 @@ void closeChannelLocked() {
     state.channel.close();
     state.open = false;
     state.width = state.height = state.fps = 0;
-    state.fitted.clear();
     state.frames.store(0);
     state.playerState.store(0);
 }
@@ -169,6 +218,40 @@ HRESULT configureReader(IMFSourceReader* reader, int outputWidth, int outputHeig
     return (width && height) ? S_OK : MF_E_INVALIDMEDIATYPE;
 }
 
+ULONGLONG qpcFrequency() {
+    LARGE_INTEGER value{};
+    QueryPerformanceFrequency(&value);
+    return static_cast<ULONGLONG>(value.QuadPart);
+}
+
+ULONGLONG qpcNow() {
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return static_cast<ULONGLONG>(value.QuadPart);
+}
+
+// Wait until the QPC deadline without dropping the already-decoded sample. A high-resolution
+// waitable timer avoids the coarse GetTickCount64 cadence and early wakeups loop until due.
+bool paceUntil(HANDLE stopEvent, HANDLE precisionTimer, ULONGLONG frequency, ULONGLONG target) {
+    for (;;) {
+        if (WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) return false;
+        const ULONGLONG now = qpcNow();
+        if (now >= target) return true;
+        const ULONGLONG remaining = target - now;
+        if (precisionTimer) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -static_cast<LONGLONG>(std::max<ULONGLONG>(1, (remaining * 10000000ull + frequency - 1) / frequency));
+            if (SetWaitableTimer(precisionTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                HANDLE handles[2] = {stopEvent, precisionTimer};
+                if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0) return false;
+                continue;
+            }
+        }
+        const ULONGLONG ms = std::max<ULONGLONG>(1, (remaining * 1000 + frequency - 1) / frequency);
+        if (WaitForSingleObject(stopEvent, static_cast<DWORD>(std::min<ULONGLONG>(ms, 1000))) == WAIT_OBJECT_0) return false;
+    }
+}
+
 void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int outWidth, int outHeight, int outFps,
                 std::promise<HRESULT> ready) {
     HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -177,40 +260,36 @@ void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int out
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
     HANDLE precisionTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    auto paceWait = [&](ULONGLONG milliseconds) -> bool {
-        if (precisionTimer) {
-            LARGE_INTEGER due{};
-            due.QuadPart = -static_cast<LONGLONG>(std::max<ULONGLONG>(1, milliseconds) * 10000);
-            if (SetWaitableTimer(precisionTimer, &due, 0, nullptr, nullptr, FALSE)) {
-                HANDLE handles[2] = {state.stopEvent, precisionTimer};
-                DWORD result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-                return result != WAIT_OBJECT_0; // false when stop won
-            }
-        }
-        return WaitForSingleObject(state.stopEvent, static_cast<DWORD>(std::min<ULONGLONG>(milliseconds, 1000))) != WAIT_OBJECT_0;
-    };
     ComPtr<IMFSourceReader> reader;
     UINT32 sourceWidth = 0, sourceHeight = 0, fpsNumerator = 30, fpsDenominator = 1;
-    ComPtr<IMFAttributes> attrs;
-    HRESULT hr = MFCreateAttributes(&attrs, 3);
-    if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
-    if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
-    // Ruling: the D3D11 manager path read frames back through a staging copy that
-    // measured ~18-20 FPS here. Media Foundation's CPU decode holds 30 FPS at 480p
-    // for under 1% CPU; keep the reliable cadence and document the 4K limit.
-    if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &reader);
-    if (SUCCEEDED(hr)) hr = configureReader(reader.Get(), outWidth, outHeight, rotation, sourceWidth, sourceHeight, fpsNumerator, fpsDenominator);
+    D3DReader d3d;
+    bool useD3D = false;
+    HRESULT hr = E_FAIL;
+    if (!disableD3D() && d3d.create()) {
+        ComPtr<IMFAttributes> attrs;
+        hr = MFCreateAttributes(&attrs, 4);
+        if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+        if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        if (SUCCEEDED(hr)) hr = attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, d3d.manager.Get());
+        if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &reader);
+        if (SUCCEEDED(hr)) hr = configureReader(reader.Get(), outWidth, outHeight, rotation, sourceWidth, sourceHeight, fpsNumerator, fpsDenominator);
+        if (SUCCEEDED(hr)) useD3D = true;
+        else reader.Reset();
+    }
+    if (!reader) {
+        ComPtr<IMFAttributes> attrs;
+        hr = MFCreateAttributes(&attrs, 3);
+        if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
+        if (SUCCEEDED(hr)) hr = attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(path.c_str(), attrs.Get(), &reader);
+        if (SUCCEEDED(hr)) hr = configureReader(reader.Get(), outWidth, outHeight, rotation, sourceWidth, sourceHeight, fpsNumerator, fpsDenominator);
+        useD3D = false;
+    }
     if (FAILED(hr)) {
         state.playerState.store(hr);
         ready.set_value(hr);
-        if (SUCCEEDED(com)) CoUninitialize();
-        return;
-    }
-    std::vector<uint32_t> local;
-    try { local.resize(static_cast<size_t>(outWidth) * outHeight); }
-    catch (...) {
-        state.playerState.store(E_OUTOFMEMORY);
-        ready.set_value(E_OUTOFMEMORY);
+        reader.Reset();
+        d3d.reset();
         if (timerRaised) timeEndPeriod(1);
         if (precisionTimer) CloseHandle(precisionTimer);
         if (SUCCEEDED(com)) CoUninitialize();
@@ -219,10 +298,11 @@ void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int out
     state.playerState.store(1);
     ready.set_value(S_OK);
 
+    const ULONGLONG frequency = qpcFrequency();
     int sourceFps = std::max(1, static_cast<int>((fpsNumerator + fpsDenominator / 2) / fpsDenominator));
-    int paceFps = std::min(sourceFps, outFps);
-    const ULONGLONG frameMs = 1000ull / std::max(1, paceFps);
-    ULONGLONG nextWall = 0;
+    int paceFps = std::max(1, std::min(sourceFps, outFps));
+    const ULONGLONG frameTicks = frequency / static_cast<ULONGLONG>(paceFps);
+    ULONGLONG nextDue = 0;
     for (;;) {
         if (WaitForSingleObject(state.stopEvent, 0) == WAIT_OBJECT_0) break;
         DWORD flags = 0;
@@ -236,7 +316,7 @@ void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int out
                 position.hVal.QuadPart = 0;
                 hr = reader->SetCurrentPosition(GUID_NULL, position);
                 if (FAILED(hr)) { state.playerState.store(hr); break; }
-                nextWall = 0;
+                nextDue = 0;
                 continue;
             }
             std::lock_guard lock(state.mutex);
@@ -247,47 +327,84 @@ void playerLoop(std::wstring path, bool loop, int rotation, bool mirror, int out
         if (!sample) continue;
         // Sample timestamps can arrive in decoder order (B-frames), so pace by the
         // negotiated source frame rate instead of trusting each timestamp.
-        ULONGLONG now = GetTickCount64();
-        if (nextWall && now + 2 < nextWall) {
-            ULONGLONG wait = std::min<ULONGLONG>(nextWall - now, 1000);
-            if (!paceWait(wait)) break;
-            now = GetTickCount64();
-            if (now + 2 < nextWall) continue;
+        ULONGLONG now = qpcNow();
+        if (nextDue && now < nextDue) {
+            if (!paceUntil(state.stopEvent, precisionTimer, frequency, nextDue)) break;
+            now = qpcNow();
         }
 
         ComPtr<IMFMediaBuffer> buffer;
-        if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
-        ComPtr<IMF2DBuffer> twoD;
-        BYTE* line = nullptr;
+        if (FAILED(sample->GetBufferByIndex(0, &buffer))) continue;
+        ComPtr<IMFDXGIBuffer> dxgiBuffer;
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        bool gpuMapped = false, rgbaFrame = false, locked2D = false;
+        const BYTE* line = nullptr;
+        BYTE* rawLine = nullptr;
         BYTE* base = nullptr;
         LONG pitch = static_cast<LONG>(sourceWidth) * 4;
         DWORD length = 0;
-        bool locked2D = false;
-        if (SUCCEEDED(buffer.As(&twoD)) && SUCCEEDED(twoD->Lock2D(&line, &pitch))) {
-            base = line;
-            locked2D = true;
-        } else if (FAILED(buffer->Lock(&base, nullptr, &length))) {
-            continue;
+        ComPtr<IMF2DBuffer> twoD;
+        if (useD3D && SUCCEEDED(buffer.As(&dxgiBuffer))) {
+            ComPtr<ID3D11Texture2D> texture;
+            if (FAILED(dxgiBuffer->GetResource(IID_PPV_ARGS(&texture)))) { state.playerState.store(E_FAIL); break; }
+            UINT subresource = 0;
+            dxgiBuffer->GetSubresourceIndex(&subresource);
+            D3D11_TEXTURE2D_DESC desc{};
+            texture->GetDesc(&desc);
+            if (desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) rgbaFrame = true;
+            else if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB &&
+                     desc.Format != DXGI_FORMAT_B8G8R8X8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8X8_UNORM_SRGB) {
+                state.playerState.store(MF_E_UNSUPPORTED_FORMAT);
+                break;
+            }
+            if (!d3d.ensureStaging(desc.Width, desc.Height, desc.Format)) { state.playerState.store(E_OUTOFMEMORY); break; }
+            D3D11_BOX sourceBox{0, 0, 0, sourceWidth, sourceHeight, 1};
+            d3d.context->CopySubresourceRegion(d3d.staging.Get(), 0, 0, 0, 0, texture.Get(), subresource, &sourceBox);
+            if (FAILED(d3d.context->Map(d3d.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) { state.playerState.store(E_FAIL); break; }
+            line = static_cast<const BYTE*>(mapped.pData);
+            pitch = static_cast<LONG>(mapped.RowPitch);
+            gpuMapped = true;
         } else {
-            line = base;
+            buffer.Reset();
+            if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
+            if (SUCCEEDED(buffer.As(&twoD)) && SUCCEEDED(twoD->Lock2D(&rawLine, &pitch))) {
+                line = rawLine;
+                locked2D = true;
+            } else if (FAILED(buffer->Lock(&base, nullptr, &length))) {
+                continue;
+            } else {
+                line = base;
+            }
+            if (std::abs(static_cast<long long>(pitch)) < 4ll * sourceWidth) {
+                if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
+                continue;
+            }
         }
-        if (std::abs(static_cast<long long>(pitch)) < 4ll * sourceWidth) {
-            if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
-            continue;
-        }
-        hr = fitFrame(line, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight), pitch, false, rotation, mirror,
-            local.data(), outWidth, outHeight);
-        if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
-        if (FAILED(hr)) { state.playerState.store(hr); break; }
+        HRESULT frameHr = S_OK;
+        bool openNow = false;
         {
             std::lock_guard lock(state.mutex);
-            if (!state.open) break;
-            state.channel.publish(local.data(), outWidth, outHeight);
-            state.frames.fetch_add(1, std::memory_order_relaxed);
+            openNow = state.open;
+            if (openNow) {
+                state.channel.write(outWidth, outHeight, [&](uint32_t* dst) {
+                    frameHr = fitFrame(line, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight), pitch, rgbaFrame, rotation, mirror,
+                        dst, outWidth, outHeight);
+                });
+                if (SUCCEEDED(frameHr)) state.frames.fetch_add(1, std::memory_order_relaxed);
+            }
         }
-        nextWall = now + frameMs;
+        if (gpuMapped) d3d.context->Unmap(d3d.staging.Get(), 0);
+        else if (locked2D) twoD->Unlock2D();
+        else buffer->Unlock();
+        if (!openNow) break;
+        if (FAILED(frameHr)) { state.playerState.store(frameHr); break; }
+        const ULONGLONG finished = qpcNow();
+        if (nextDue == 0 || finished >= nextDue + frameTicks) nextDue = (nextDue == 0 ? now : finished) + frameTicks;
+        else nextDue += frameTicks;
     }
     if (state.playerState.load() == 1) state.playerState.store(0);
+    reader.Reset();
+    d3d.reset();
     if (precisionTimer) CloseHandle(precisionTimer);
     if (timerRaised) timeEndPeriod(1);
     if (SUCCEEDED(com)) CoUninitialize();
@@ -330,17 +447,6 @@ void deviceLoop(std::wstring id, int rotation, bool mirror, int outWidth, int ou
     HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool timerRaised = timeBeginPeriod(1) == TIMERR_NOERROR;
     HANDLE precisionTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
-    auto paceWait = [&](ULONGLONG milliseconds) -> bool {
-        if (precisionTimer) {
-            LARGE_INTEGER due{};
-            due.QuadPart = -static_cast<LONGLONG>(std::max<ULONGLONG>(1, milliseconds) * 10000);
-            if (SetWaitableTimer(precisionTimer, &due, 0, nullptr, nullptr, FALSE)) {
-                HANDLE handles[2] = {state.stopEvent, precisionTimer};
-                return WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0;
-            }
-        }
-        return WaitForSingleObject(state.stopEvent, static_cast<DWORD>(std::min<ULONGLONG>(milliseconds, 1000))) != WAIT_OBJECT_0;
-    };
     ComPtr<IMFMediaSource> source;
     ComPtr<IMFSourceReader> reader;
     UINT32 sourceWidth = 0, sourceHeight = 0, fpsNumerator = outFps, fpsDenominator = 1;
@@ -355,22 +461,12 @@ void deviceLoop(std::wstring id, int rotation, bool mirror, int outWidth, int ou
         if (SUCCEEDED(com)) CoUninitialize();
         return;
     }
-    std::vector<uint32_t> local;
-    try { local.resize(static_cast<size_t>(outWidth) * outHeight); }
-    catch (...) {
-        state.playerState.store(E_OUTOFMEMORY);
-        ready.set_value(E_OUTOFMEMORY);
-        if (source) source->Shutdown();
-        if (timerRaised) timeEndPeriod(1);
-        if (precisionTimer) CloseHandle(precisionTimer);
-        if (SUCCEEDED(com)) CoUninitialize();
-        return;
-    }
     state.playerState.store(1);
     ready.set_value(S_OK);
+    const ULONGLONG frequency = qpcFrequency();
     int sourceFps = std::max(1, static_cast<int>((fpsNumerator + fpsDenominator / 2) / fpsDenominator));
-    const ULONGLONG frameMs = 1000ull / std::max(1, std::min(outFps, sourceFps));
-    ULONGLONG nextWall = GetTickCount64();
+    const ULONGLONG frameTicks = frequency / static_cast<ULONGLONG>(std::max(1, std::min(outFps, sourceFps)));
+    ULONGLONG nextDue = 0;
     for (;;) {
         if (WaitForSingleObject(state.stopEvent, 0) == WAIT_OBJECT_0) break;
         DWORD flags = 0;
@@ -379,11 +475,10 @@ void deviceLoop(std::wstring id, int rotation, bool mirror, int outWidth, int ou
         if (FAILED(hr)) { state.playerState.store(hr); break; }
         if (flags & MF_SOURCE_READERF_ENDOFSTREAM) { state.playerState.store(MF_E_END_OF_STREAM); break; }
         if (!sample) continue;
-        ULONGLONG now = GetTickCount64();
-        if (now + 2 < nextWall) {
-            if (!paceWait(nextWall - now)) break;
-            now = GetTickCount64();
-            if (now + 2 < nextWall) continue;
+        ULONGLONG now = qpcNow();
+        if (nextDue && now < nextDue) {
+            if (!paceUntil(state.stopEvent, precisionTimer, frequency, nextDue)) break;
+            now = qpcNow();
         }
         ComPtr<IMFMediaBuffer> buffer;
         if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) continue;
@@ -404,17 +499,25 @@ void deviceLoop(std::wstring id, int rotation, bool mirror, int outWidth, int ou
             if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
             continue;
         }
-        hr = fitFrame(line, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight), pitch, false, rotation, mirror,
-            local.data(), outWidth, outHeight);
-        if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
-        if (FAILED(hr)) { state.playerState.store(hr); break; }
+        HRESULT frameHr = S_OK;
+        bool openNow = false;
         {
             std::lock_guard lock(state.mutex);
-            if (!state.open) break;
-            state.channel.publish(local.data(), outWidth, outHeight);
-            state.frames.fetch_add(1, std::memory_order_relaxed);
+            openNow = state.open;
+            if (openNow) {
+                state.channel.write(outWidth, outHeight, [&](uint32_t* dst) {
+                    frameHr = fitFrame(line, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight), pitch, false, rotation, mirror,
+                        dst, outWidth, outHeight);
+                });
+                if (SUCCEEDED(frameHr)) state.frames.fetch_add(1, std::memory_order_relaxed);
+            }
         }
-        nextWall = now + frameMs;
+        if (locked2D) twoD->Unlock2D(); else buffer->Unlock();
+        if (!openNow) break;
+        if (FAILED(frameHr)) { state.playerState.store(frameHr); break; }
+        const ULONGLONG finished = qpcNow();
+        if (nextDue == 0 || finished >= nextDue + frameTicks) nextDue = (nextDue == 0 ? now : finished) + frameTicks;
+        else nextDue += frameTicks;
     }
     if (state.playerState.load() == 1) state.playerState.store(0);
     if (reader) reader.Reset();
@@ -424,11 +527,20 @@ void deviceLoop(std::wstring id, int rotation, bool mirror, int outWidth, int ou
     if (SUCCEEDED(com)) CoUninitialize();
 }
 
+void trimWorkingSet() {
+    // Hardware decode leaves driver/MFT allocations cached in the working set after stop.
+    // Return those pages to the OS so idle memory stays low; the next start pages them in.
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
 HRESULT stopPlayer() {
     stopPlayerThread();
-    std::lock_guard lock(state.mutex);
-    state.playerState.store(0);
-    publishBlackLocked();
+    {
+        std::lock_guard lock(state.mutex);
+        state.playerState.store(0);
+        publishBlackLocked();
+    }
+    trimWorkingSet();
     return S_OK;
 }
 } // namespace
@@ -469,15 +581,11 @@ LC_EXPORT HRESULT LC_Open(int width, int height, int fps) {
                 state.width = width;
                 state.height = height;
                 state.fps = fps;
-                try { state.fitted.assign(size_t(width) * height, 0xff000000u); }
-                catch (...) { hr = E_OUTOFMEMORY; }
-                if (SUCCEEDED(hr)) {
-                    state.channel.configure(width, height, fps);
-                    state.open = true;
-                    state.frames.store(0);
-                    state.playerState.store(0);
-                    publishBlackLocked();
-                }
+                state.channel.configure(width, height, fps);
+                state.open = true;
+                state.frames.store(0);
+                state.playerState.store(0);
+                publishBlackLocked();
             }
             if (SUCCEEDED(hr) && !state.camera && !skipVirtualCamera()) {
                 ComPtr<IMFVirtualCamera> camera;
@@ -618,10 +726,14 @@ LC_EXPORT HRESULT LC_Publish(const void* pixels, int width, int height, int stri
     if (std::abs(static_cast<long long>(stride)) < 4ll * width) return E_INVALIDARG;
     std::lock_guard lock(state.mutex);
     if (!state.open) return E_UNEXPECTED;
-    HRESULT hr = fitFrame(static_cast<const BYTE*>(pixels), width, height, stride, rgba != 0, rotation, mirror != 0,
-        state.fitted.data(), state.width, state.height);
-    if (SUCCEEDED(hr)) publishLocked(state.fitted.data());
-    return hr;
+    HRESULT frameHr = S_OK;
+    state.channel.write(state.width, state.height, [&](uint32_t* dst) {
+        frameHr = fitFrame(static_cast<const BYTE*>(pixels), width, height, stride, rgba != 0, rotation, mirror != 0,
+            dst, state.width, state.height);
+    });
+    if (FAILED(frameHr)) return frameHr;
+    state.frames.fetch_add(1, std::memory_order_relaxed);
+    return S_OK;
 }
 
 LC_EXPORT HRESULT LC_Play(const wchar_t* path, int loop, int rotation, int mirror) {
@@ -718,16 +830,12 @@ LC_EXPORT HRESULT LC_CopyLatest(void* destination, int capacityBytes) {
     if (!destination || capacityBytes <= 0) return E_INVALIDARG;
     std::lock_guard lock(state.mutex);
     if (!state.open || capacityBytes < state.width * state.height * 4) return E_INVALIDARG;
-    std::vector<uint32_t> frame;
-    try { frame.resize(size_t(state.width) * state.height); }
-    catch (...) { return E_OUTOFMEMORY; }
+    const size_t pixels = size_t(state.width) * state.height;
+    auto* destinationPixels = static_cast<uint32_t*>(destination);
     int width = 0, height = 0;
-    if (state.channel.copy(frame.data(), frame.size(), width, height) &&
-        width == state.width && height == state.height) {
-        std::memcpy(destination, frame.data(), frame.size() * 4);
-    } else {
-        std::fill_n(static_cast<uint32_t*>(destination), frame.size(), 0xff000000u);
-    }
+    if (state.channel.copy(destinationPixels, pixels, width, height) &&
+        width == state.width && height == state.height) return S_OK;
+    std::fill_n(destinationPixels, pixels, 0xff000000u);
     return S_OK;
 }
 
@@ -755,5 +863,6 @@ LC_EXPORT HRESULT LC_Close() {
         if (state.open) closeChannelLocked();
     }
     if (com) CoUninitialize();
+    trimWorkingSet();
     return S_OK;
 }

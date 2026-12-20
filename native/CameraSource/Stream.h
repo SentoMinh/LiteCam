@@ -23,7 +23,7 @@ class CameraStream final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaS
     bool shutdown_ = false, nv12_ = false, ownsAllocator_ = false, initialized_ = false;
     int w_ = 640, h_ = 480, fps_ = 30;
     FrameChannel channel_;
-    std::vector<uint32_t> raw_, fitted_;
+    std::vector<uint32_t> fitted_;
 
     HRESULT deliver(IUnknown* token) {
         ComPtr<IMFSample> sample;
@@ -37,14 +37,6 @@ class CameraStream final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaS
             }
         } while (hr == MF_E_SAMPLEALLOCATOR_EMPTY);
         LC_TRY(hr);
-        int sw=0, sh=0;
-        const uint32_t* pixels=raw_.data();
-        if (!channel_.copy(raw_.data(),raw_.size(),sw,sh)) {
-            std::fill_n(raw_.data(),w_*h_,0xff000000u);
-        } else if (sw!=w_ || sh!=h_) {
-            LC_TRY(fitFrame(reinterpret_cast<const BYTE*>(raw_.data()),sw,sh,sw*4,false,0,false,fitted_.data(),w_,h_));
-            pixels=fitted_.data();
-        }
         ComPtr<IMFMediaBuffer> buffer;
         LC_TRY(sample->GetBufferByIndex(0,&buffer));
         ComPtr<IMF2DBuffer2> twoD;
@@ -52,20 +44,48 @@ class CameraStream final : public RuntimeClass<Classic,ChainInterfaces<IMFMediaS
         LONG pitch=0; DWORD span=0;
         const int row = w_*(nv12_?1:4);
         const int lines = nv12_ ? h_*3/2 : h_;
+        bool locked2D=false;
         if (SUCCEEDED(buffer.As(&twoD))) {
             LC_TRY(twoD->Lock2DSize(MF2DBuffer_LockFlags_Write,&line,&pitch,&begin,&span));
+            locked2D=true;
         } else {
             LC_TRY(buffer->Lock(&begin,&span,nullptr));
             line=begin; pitch=row;
         }
+        auto unlock=[&](){ if(locked2D) twoD->Unlock2D(); else buffer->Unlock(); };
         auto offset = line-begin;
         auto last = offset+ptrdiff_t(lines-1)*pitch;
         if ((nv12_ && pitch<0) || std::abs(static_cast<long long>(pitch))<row ||
-            std::min(offset,last)<0 || std::max(offset,last)+row>span) hr=MF_E_BUFFERTOOSMALL;
-        else if (nv12_) convertNv12(pixels,w_,h_,line,line+ptrdiff_t(pitch)*h_,pitch);
-        else for(int y=0;y<h_;++y) std::memcpy(line+ptrdiff_t(y)*pitch,pixels+y*w_,size_t(row));
-        if (twoD) twoD->Unlock2D(); else buffer->Unlock();
-        LC_TRY(hr);
+            std::min(offset,last)<0 || std::max(offset,last)+row>span) {
+            unlock();
+            return MF_E_BUFFERTOOSMALL;
+        }
+        auto fillBlack=[&](){
+            if (nv12_) {
+                for (int y=0;y<h_;++y) std::memset(line+ptrdiff_t(y)*pitch,16,size_t(w_));
+                for (int y=0;y<h_/2;++y) std::memset(line+ptrdiff_t(h_+y)*pitch,128,size_t(w_));
+            } else {
+                for (int y=0;y<h_;++y) std::fill_n(reinterpret_cast<uint32_t*>(line+ptrdiff_t(y)*pitch),w_,0xff000000u);
+            }
+        };
+        auto writePixels=[&](const uint32_t* pixels){
+            if (nv12_) convertNv12(pixels,w_,h_,line,line+ptrdiff_t(pitch)*h_,pitch);
+            else for (int y=0;y<h_;++y) std::memcpy(line+ptrdiff_t(y)*pitch,pixels+size_t(y)*w_,size_t(row));
+        };
+        // Read the published slot directly (no intermediate full-frame copy). The sequence
+        // check inside consume retries if the producer wrapped around during conversion.
+        const bool have = channel_.consume([&](const uint32_t* pixels, int sw, int sh) {
+            if (sw != w_ || sh != h_) {
+                if (FAILED(fitFrame(reinterpret_cast<const BYTE*>(pixels),sw,sh,sw*4,false,0,false,fitted_.data(),w_,h_))) {
+                    fillBlack();
+                    return;
+                }
+                pixels=fitted_.data();
+            }
+            writePixels(pixels);
+        });
+        if (!have) fillBlack();
+        unlock();
         LC_TRY(buffer->SetCurrentLength(row*lines));
         LC_TRY(sample->SetSampleTime(MFGetSystemTime()));
         LC_TRY(sample->SetSampleDuration(10000000/fps_));
@@ -182,7 +202,7 @@ public:
         if(d!=1 || !validProfile(w,h,n) || (format!=MFVideoFormat_RGB32 && format!=MFVideoFormat_NV12)) return MF_E_INVALIDMEDIATYPE;
         w_=w;h_=h;fps_=n;nv12_=format==MFVideoFormat_NV12;
         LC_TRY(handler->SetCurrentMediaType(selected.Get()));
-        try {raw_.resize(MaxPixels); fitted_.resize(size_t(w_)*h_);} catch (...) {return E_OUTOFMEMORY;}
+        try {fitted_.resize(size_t(w_)*h_);} catch (...) {return E_OUTOFMEMORY;}
         LC_TRY(allocator_->InitializeSampleAllocator(5,selected.Get()));
         initialized_=true;
         state_=MF_STREAM_STATE_RUNNING;
