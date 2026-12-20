@@ -32,18 +32,22 @@ struct State {
 State state;
 std::mutex lifecycle; // serialises Open/Close/Play/Stop; never held while waiting on data locks
 
-std::filesystem::path dataDirectory() {
-    wchar_t buffer[32768];
-    DWORD n = GetEnvironmentVariableW(L"LITECAM_FRAMES_DIR", buffer, static_cast<DWORD>(std::size(buffer)));
-    if (n && n < std::size(buffer)) return std::filesystem::path(std::wstring(buffer, n));
-    n = GetEnvironmentVariableW(L"ProgramData", buffer, static_cast<DWORD>(std::size(buffer)));
-    if (!n || n >= std::size(buffer)) return {};
-    return std::filesystem::path(std::wstring(buffer, n)) / L"LiteCam";
-}
-
 bool skipVirtualCamera() {
     wchar_t buffer[8];
     return GetEnvironmentVariableW(L"LITECAM_NO_VCAM", buffer, static_cast<DWORD>(std::size(buffer))) != 0;
+}
+
+std::filesystem::path dataDirectory() {
+    wchar_t buffer[32768];
+    // The frame-directory override is only for test/benchmark processes; a normal app launch
+    // always uses the installed camera data so a stray environment variable cannot break Start.
+    if (skipVirtualCamera()) {
+        DWORD n = GetEnvironmentVariableW(L"LITECAM_FRAMES_DIR", buffer, static_cast<DWORD>(std::size(buffer)));
+        if (n && n < std::size(buffer)) return std::filesystem::path(std::wstring(buffer, n));
+    }
+    DWORD n = GetEnvironmentVariableW(L"ProgramData", buffer, static_cast<DWORD>(std::size(buffer)));
+    if (!n || n >= std::size(buffer)) return {};
+    return std::filesystem::path(std::wstring(buffer, n)) / L"LiteCam";
 }
 
 bool disableD3D() {

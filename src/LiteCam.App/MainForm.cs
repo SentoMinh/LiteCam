@@ -89,11 +89,31 @@ internal sealed class MainForm:Form {
   if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;SetSourceConfig(false);SetFormatConfig(false);browse.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
   try{
    await controller.StopAsync();camera=null;osc=null;ClearPreview();
-   if(run){if(settings.Mode==OutputMode.Camera){camera=new CameraSession(Clone());await controller.SwitchAsync(camera);}else{try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}osc=new OscSession(settings);await controller.SwitchAsync(osc);}}
+   if(run){
+    if(settings.Mode==OutputMode.Camera){
+     RefreshCameraState();
+     if(!cameraReady){
+      status.Text="Camera isn't installed. Opening camera setup…";
+      if(!await RunCameraSetupAsync(false))return;
+     }
+     camera=new CameraSession(Clone());
+     try{await controller.SwitchAsync(camera);}
+     catch(Exception e) when(IsMissingCameraFiles(e)){
+      camera=null;status.Text="Camera files are missing. Repairing camera…";
+      if(!await RunCameraSetupAsync(false))return;
+      camera=new CameraSession(Clone());
+      await controller.SwitchAsync(camera);
+     }
+    }else{
+     try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}
+     osc=new OscSession(settings);await controller.SwitchAsync(osc);
+    }
+   }
    status.Text=run?"Started":"Stopped";if(run)MarkApplied();else appliedKey=null;
   }catch(Exception e){camera=null;osc=null;appliedKey=null;status.Text=e.Message;}
   finally{busy=false;mode.Enabled=true;start.Enabled=true;SetSourceConfig(true);SetFormatConfig(!controller.IsRunning);ShowMode();RefreshCameraState();browse.Enabled=kind.Text is "Video file" or "Camera device";if(pendingModeChange){pendingModeChange=false;if(controller.IsRunning){try{BeginInvoke(new Action(async()=>await Apply(true)));}catch(ObjectDisposedException){}}}}
  }
+ static bool IsMissingCameraFiles(Exception e)=>e.Message.Contains("(0x80070002)",StringComparison.OrdinalIgnoreCase)||e.Message.Contains("(0x80070003)",StringComparison.OrdinalIgnoreCase)||e.Message.Contains("(0x80070005)",StringComparison.OrdinalIgnoreCase);
  AppSettings Clone()=>System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(settings))!;
  void SetSourceConfig(bool enabled){foreach(Control control in new Control[]{kind,source})control.Enabled=enabled;}
  void SetFormatConfig(bool enabled){foreach(Control control in new Control[]{profile,fps,rotation,loop,mirror,phone,listenPort,destination,destinationPort})control.Enabled=enabled;}
@@ -118,12 +138,19 @@ internal sealed class MainForm:Form {
  }
  void ClearPreview(){picture.Image=null;frame?.Dispose();frame=null;if(pixels!=IntPtr.Zero){Marshal.FreeHGlobal(pixels);pixels=IntPtr.Zero;}}
  async Task Install(bool remove){
-  string action=remove?"Remove camera":"Install camera";
   if(busy||controller.IsRunning){status.Text="Stop output before installing or removing the camera.";return;}
-  string script=Path.Combine(AppContext.BaseDirectory,"scripts",remove?"remove-camera.ps1":"install-camera.ps1");
+  string script=CameraSetupScript(remove);
   if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return;}
   busy=true;cameraButton.Enabled=false;
-  bool installed=false;
+  try{await RunCameraSetupAsync(remove);}
+  finally{busy=false;RefreshCameraState();}
+ }
+ static string CameraSetupScript(bool remove)=>Path.Combine(AppContext.BaseDirectory,"scripts",remove?"remove-camera.ps1":"install-camera.ps1");
+ async Task<bool> RunCameraSetupAsync(bool remove){
+  string action=remove?"Remove camera":"Install camera";
+  string script=CameraSetupScript(remove);
+  if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return false;}
+  bool ok=false;
   try{
    try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}
    string sid=System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value??"";
@@ -134,16 +161,17 @@ internal sealed class MainForm:Form {
    await p.WaitForExitAsync();
    int code=p.ExitCode;
    if(remove){
-    if(code==0)status.Text="Camera removed. Other cameras were not changed.";
+    if(code==0){status.Text="Camera removed. Other cameras were not changed.";ok=true;}
     else if(code==2)status.Text="Camera was unregistered, but some files are still in use. Close Discord/camera apps, then press Remove camera again to clean up.";
     else ShowSetupLog("Remove camera failed (exit "+code+")");
    }else{
-    if(code==0){status.Text="Camera installed. Start a source, then select LiteCam in Discord; restart Discord if it does not appear.";installed=true;}
+    if(code==0){status.Text="Camera installed. Start a source, then select LiteCam in Discord; restart Discord if it does not appear.";ok=true;}
     else ShowSetupLog("Install camera failed (exit "+code+")");
    }
   }catch(Exception e){status.Text=action+": "+e.Message;}
-  finally{busy=false;RefreshCameraState();}
-  if(!remove&&installed&&cameraReady)await EnsureCameraAsync();
+  finally{RefreshCameraState();}
+  if(!remove&&ok&&cameraReady)await EnsureCameraAsync();
+  return ok;
  }
  static string SetupLogPath()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"LiteCam-setup.log");
  static string? ReadSetupLogTail(){try{var lines=File.ReadAllLines(SetupLogPath());return lines.Length==0?"(empty setup log)":string.Join(Environment.NewLine,lines.Skip(Math.Max(0,lines.Length-14)));}catch{return null;}}

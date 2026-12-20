@@ -27,7 +27,7 @@ internal sealed class CameraSession(AppSettings settings):IOutputSession {
   try{
    // The native open is not cancellable. Do not observe the token until it returns, or a
    // rapid mode switch could close the channel before a still-running open re-creates it.
-   await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_Open(settings.Width,settings.Height,settings.Fps),"Starting camera — use Install camera first"));
+   await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_Open(settings.Width,settings.Height,settings.Fps),"Starting camera"));
    token.ThrowIfCancellationRequested();
    if(settings.SourceKind=="Video file"){
     await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_Play(Path.GetFullPath(settings.Source),settings.Loop?1:0,settings.Rotation,settings.Mirror?1:0),"Opening video"));
