@@ -14,7 +14,7 @@ Exactly one pipeline runs at a time. Switching stops the old pipeline and releas
 - WebView2 Runtime for VDO.Ninja mode. It is present with Microsoft Edge on Windows 11; the packaged app is self-contained for .NET.
 - A Direct3D 11-capable GPU with hardware video decode for the accelerated file path; Media Foundation CPU decode is the automatic fallback.
 - An iPhone with TrueDepth and iFacialMocap for OSC mode.
-- Administrator approval for the one-time **Install camera** action. The camera source must be registered under `HKLM` because Windows Frame Server runs in another session.
+- Administrator approval once for the combined **Install & start** action. The camera source must be registered under `HKLM` because Windows Frame Server runs in another session.
 
 ## Package
 
@@ -31,11 +31,10 @@ Run `scripts\package.ps1 -SkipNative -SkipUi` to repackage an existing native bu
 ## First run
 
 1. Start `LiteCam.exe`.
-2. Open the **Camera** menu and press **Install camera**; approve the UAC prompt once. If old camera files remain, the menu item reads **Repair camera**, and the menu button shows whether the camera is installed, not registered, or has an outdated frame buffer. **Setup log** in the same menu opens `C:\ProgramData\LiteCam-setup.log`. This copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, and registers the COM media source. It does not touch OBS or any other camera.
-3. LiteCam creates the camera device when the app starts, before **Start camera**. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Exiting LiteCam from the tray or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
-4. Choose **Virtual Camera**, select a source and format, then press **Start camera**.
-5. If the camera is not installed or needs repair, **Start camera** offers the same install/repair step automatically (one UAC prompt) instead of failing with a missing-path error; output starts once setup completes.
-6. To remove it later, open the **Camera** menu and press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
+2. Choose **Virtual Camera**, select a source and format. Until the camera is installed, the single main action button reads **Install & start**. Press it and approve the UAC prompt once: LiteCam copies a versioned `LiteCamSource-<hash>.dll` and the fixed frame file to `C:\ProgramData\LiteCam`, restricts frame-data access, registers the COM media source, and then starts output. It does not touch OBS or any other camera. **Setup log** in the **Camera** menu opens `C:\ProgramData\LiteCam-setup.log`; the same menu shows whether the camera is installed, not registered, or needs repair, and holds **Remove camera**.
+3. Once installed, the button reads **Start camera**. If the camera is missing, unregistered, or outdated (for example after an update that changed `LiteCamSource.dll`), it reads **Install & start** again: one press runs the elevated install/repair and then starts output. There is no separate Install camera menu item.
+4. LiteCam creates the camera device when the app starts. It is visible in Windows and Discord while LiteCam is running; **Start camera** supplies video frames, and **Stop** leaves the device visible but black. Exiting LiteCam from the tray or **Remove camera** removes it. Restart Discord if LiteCam does not appear. Camera enumeration and probe reads are verified; Discord call preview was not tested here (see `docs/verification.md`).
+5. To remove the camera later, open the **Camera** menu and press **Remove camera**. This unregisters only LiteCam's CLSID and leaves other cameras alone.
 
 The camera writes a bounded two-slot shared frame file. Frame Server maps it read-only; the app never sends screenshots, base64, or an unbounded queue. A missing/stale source produces black after 1.5 seconds.
 
@@ -79,9 +78,15 @@ Use **More** > **Check for updates** or the tray menu. It reads the latest GitHu
 
 - Public repository: unauthenticated GitHub access works.
 - Private repository: set a read-only `LITECAM_GITHUB_TOKEN` environment variable before starting LiteCam.
-- After an update that changes `LiteCamSource.dll`, the **Camera** button shows **repair**; choose **Repair camera** once (UAC) so Frame Server uses the new source.
+- After an update that changes `LiteCamSource.dll`, the main button reads **Install & start** and the **Camera** button shows **repair**; press **Install & start** once and approve UAC so Frame Server uses the new source, then output starts.
 - Tag releases as `v1.2.3` and push the tag. `.github/workflows/release.yml` builds the native DLLs, packages the app, writes `LiteCam-win-x64.zip.sha256`, and publishes the release.
 - The update code is unsigned. Only use releases from the repository you trust.
+
+## Reporting problems
+
+When LiteCam hits an unexpected error, it opens a pre-filled new-issue page on GitHub (`SentoMinh/LiteCam`) in the default browser; review the details and press **Submit new issue**. GitHub requires a signed-in user to create an issue, so LiteCam cannot submit silently without embedding a credential. **More** > **Report a problem on GitHub** opens the same form manually.
+
+Reports include the app version, Windows version/architecture, output mode, source kind, output format/options, error message and stack trace. VDO.Ninja/receiver URLs, source file paths, phone/IP settings, user-profile names and account SIDs are not included; error text is scrubbed for URLs and user paths before the page opens. Repeated identical errors are only auto-opened once per five minutes.
 
 ## Security and privacy
 

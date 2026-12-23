@@ -28,6 +28,11 @@ internal static class Program {
   var path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LiteCam","settings.json");
   bool smoke=args.Contains("--ui-smoke");if(smoke){path=Path.Combine(Path.GetTempPath(),"LiteCam-ui-smoke.json");Environment.SetEnvironmentVariable("LITECAM_NO_VCAM","1");}
   using var single=new Mutex(true,"Local\\LiteCam.Desktop.v1",out bool first);if(!first&&!smoke){MessageBox.Show("LiteCam is already running. Check the system tray.");return;}
+  if(!smoke){
+   Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+   Application.ThreadException+=(_,e)=>{IssueReporter.OpenAuto("Unexpected UI error",e.Exception,null);MessageBox.Show("LiteCam hit an unexpected error. A pre-filled GitHub issue was opened in your browser so you can review and report it.\n\n"+e.Exception.Message,"LiteCam error",MessageBoxButtons.OK,MessageBoxIcon.Error);};
+   AppDomain.CurrentDomain.UnhandledException+=(_,e)=>{if(e.ExceptionObject is Exception error)IssueReporter.OpenAuto("Unexpected error",error,null);};
+  }
   using var form=new MainForm(new SettingsStore(path));
   if(!smoke)StartMenuShortcut.Ensure();
   if(smoke){form.ShowInTaskbar=false;form.StartPosition=FormStartPosition.Manual;form.Location=new Point(-30000,-30000);form.Shown+=(_,_)=>{Directory.CreateDirectory("artifacts");using var bitmap=new Bitmap(form.Width,form.Height);form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save("artifacts/ui.png");form.Close();};}

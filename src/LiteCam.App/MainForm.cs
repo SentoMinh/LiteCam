@@ -10,9 +10,9 @@ internal sealed class MainForm:Form {
  readonly TextBox source=new(){Dock=DockStyle.Fill},phone=new(){Dock=DockStyle.Fill},destination=new(){Dock=DockStyle.Fill};
  readonly NumericUpDown listenPort=new(){Minimum=1,Maximum=65535,Value=49983,Width=110},destinationPort=new(){Minimum=1,Maximum=65535,Value=9000,Width=110};
  readonly CheckBox loop=new(){Text="Loop",AutoSize=true},mirror=new(){Text="Mirror",AutoSize=true},preview=new(){Text="Preview",AutoSize=true};
- readonly Button start=new(){Text="Start camera",AutoSize=true,BackColor=Color.FromArgb(22,112,92),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(14,5,14,5)},browse=new(){Text="Browse…",AutoSize=true};
+ readonly Button start=new(){Text="Start camera",AutoSize=true,UseMnemonic=false,BackColor=Color.FromArgb(22,112,92),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Padding=new Padding(14,5,14,5)},browse=new(){Text="Browse…",AutoSize=true};
  readonly Button cameraButton=new(){Text="Camera ▾",AutoSize=true,Padding=new Padding(6,3,6,3)},moreButton=new(){Text="More ▾",AutoSize=true,Padding=new Padding(6,3,6,3)};
- readonly ToolStripMenuItem installItem=new("Install camera"),removeItem=new("Remove camera"),setupLogItem=new("Setup log"),updateItem=new("Check for updates"),cameraStateItem=new(""){Enabled=false};
+ readonly ToolStripMenuItem removeItem=new("Remove camera"),setupLogItem=new("Setup log"),updateItem=new("Check for updates"),cameraStateItem=new(""){Enabled=false};
  readonly ContextMenuStrip cameraMenu=new(),moreMenu=new();
  readonly Label status=new(){Text="Stopped · choose a source to begin",AutoSize=true,MaximumSize=new Size(580,0)},metrics=new(){AutoSize=true,ForeColor=Color.DimGray};
  readonly TableLayoutPanel cameraPanel=Grid(),oscPanel=Grid();
@@ -39,16 +39,17 @@ internal sealed class MainForm:Form {
   sourceHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sourceHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
   sourceHost.Controls.Add(cameraPanel,0,0);root.Controls.Add(sourceHost);
   root.Controls.Add(Flow(start,cameraButton,moreButton));
-  installItem.Click+=async(_,_)=>await Install(false);removeItem.Click+=async(_,_)=>await Install(true);setupLogItem.Click+=(_,_)=>OpenSetupLog();
-  cameraMenu.Items.AddRange(new ToolStripItem[]{cameraStateItem,new ToolStripSeparator(),installItem,removeItem,new ToolStripSeparator(),setupLogItem});
+  removeItem.Click+=async(_,_)=>await Install(true);setupLogItem.Click+=(_,_)=>OpenSetupLog();
+  cameraMenu.Items.AddRange(new ToolStripItem[]{cameraStateItem,new ToolStripSeparator(),removeItem,new ToolStripSeparator(),setupLogItem});
   tips.SetToolTip(profile,"Stop output to change format, FPS or rotation.");tips.SetToolTip(fps,"Stop output to change format, FPS or rotation.");tips.SetToolTip(rotation,"Stop output to change format, FPS or rotation.");
   tips.SetToolTip(metrics,"CPU and working set for LiteCam itself; camera host and browser processes are additional.");
   tips.SetToolTip(loop,"Restart the video from the beginning when it ends.");tips.SetToolTip(mirror,"Flip the output horizontally.");tips.SetToolTip(preview,"Show a preview and use more CPU and memory.");status.TextChanged+=(_,_)=>tips.SetToolTip(status,status.Text);
   cameraButton.Click+=(_,_)=>cameraMenu.Show(cameraButton,new Point(0,cameraButton.Height));
   var minimizeItem=new ToolStripMenuItem("Minimize to tray");minimizeItem.Click+=(_,_)=>HideToTray();
   var phoneItem=new ToolStripMenuItem("Phone setup");phoneItem.Click+=(_,_)=>ShowHelp();
+  var reportItem=new ToolStripMenuItem("Report a problem on GitHub");reportItem.Click+=(_,_)=>IssueReporter.OpenManual(settings,status.Text);
   updateItem.Click+=async(_,_)=>await CheckUpdatesAsync(false);
-  moreMenu.Items.AddRange(new ToolStripItem[]{updateItem,minimizeItem,phoneItem});
+  moreMenu.Items.AddRange(new ToolStripItem[]{updateItem,minimizeItem,phoneItem,new ToolStripSeparator(),reportItem});
   moreButton.Click+=(_,_)=>moreMenu.Show(moreButton,new Point(0,moreButton.Height));
   var statusRow=new TableLayoutPanel{AutoSize=false,Dock=DockStyle.Fill,Height=23,ColumnCount=2,Margin=new Padding(0,4,0,0)};statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
   status.AutoSize=false;status.AutoEllipsis=true;status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.Margin=Padding.Empty;
@@ -83,7 +84,12 @@ internal sealed class MainForm:Form {
   if(linkLabel!=null)linkLabel.Text=kind.Text=="Camera device"?"Device":"File / link";
   source.ReadOnly=kind.Text=="Camera device";browse.Text=kind.Text=="Camera device"?"Select camera…":"Browse…";
   browse.Enabled=!busy&&(kind.Text is "Video file" or "Camera device");
-  start.Text=controller.IsRunning?"Stop":isCamera?"Start camera":"Start OSC";
+  UpdateStartLabel();
+ }
+ void UpdateStartLabel(){
+  bool isCamera=mode.SelectedIndex==0;
+  if(busy)return;
+  start.Text=controller.IsRunning?"Stop":!isCamera?"Start OSC":cameraReady?"Start camera":"Install & start";
  }
  async Task Apply(bool run){
   if(busy)return;busy=true;mode.Enabled=false;start.Enabled=false;SetSourceConfig(false);SetFormatConfig(false);browse.Enabled=false;ReadControls();Save();status.Text=run?"Starting…":"Stopping…";
@@ -93,13 +99,15 @@ internal sealed class MainForm:Form {
     if(settings.Mode==OutputMode.Camera){
      RefreshCameraState();
      if(!cameraReady){
-      status.Text="Camera isn't installed. Opening camera setup…";
+      status.Text="Installing camera — approve the Windows prompt, then output will start…";
+      start.Text="Installing…";
       if(!await RunCameraSetupAsync(false))return;
      }
      camera=new CameraSession(Clone());
      try{await controller.SwitchAsync(camera);}
      catch(Exception e) when(IsMissingCameraFiles(e)){
-      camera=null;status.Text="Camera files are missing. Repairing camera…";
+      camera=null;status.Text="Repairing camera — approve the Windows prompt, then output will start…";
+      start.Text="Repairing…";
       if(!await RunCameraSetupAsync(false))return;
       camera=new CameraSession(Clone());
       await controller.SwitchAsync(camera);
@@ -110,7 +118,7 @@ internal sealed class MainForm:Form {
     }
    }
    status.Text=run?"Started":"Stopped";if(run)MarkApplied();else appliedKey=null;
-  }catch(Exception e){camera=null;osc=null;appliedKey=null;status.Text=e.Message;}
+  }catch(Exception e){camera=null;osc=null;appliedKey=null;status.Text=e.Message;IssueReporter.OpenAuto(run?"Start output":"Stop output",e,settings);}
   finally{busy=false;mode.Enabled=true;start.Enabled=true;SetSourceConfig(true);SetFormatConfig(!controller.IsRunning);ShowMode();RefreshCameraState();browse.Enabled=kind.Text is "Video file" or "Camera device";if(pendingModeChange){pendingModeChange=false;if(controller.IsRunning){try{BeginInvoke(new Action(async()=>await Apply(true)));}catch(ObjectDisposedException){}}}}
  }
  static bool IsMissingCameraFiles(Exception e)=>e.Message.Contains("(0x80070002)",StringComparison.OrdinalIgnoreCase)||e.Message.Contains("(0x80070003)",StringComparison.OrdinalIgnoreCase)||e.Message.Contains("(0x80070005)",StringComparison.OrdinalIgnoreCase);
@@ -138,9 +146,9 @@ internal sealed class MainForm:Form {
  }
  void ClearPreview(){picture.Image=null;frame?.Dispose();frame=null;if(pixels!=IntPtr.Zero){Marshal.FreeHGlobal(pixels);pixels=IntPtr.Zero;}}
  async Task Install(bool remove){
-  if(busy||controller.IsRunning){status.Text="Stop output before installing or removing the camera.";return;}
+  if(busy||controller.IsRunning){status.Text="Stop output before removing the camera.";return;}
   string script=CameraSetupScript(remove);
-  if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return;}
+  if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";IssueReporter.OpenAuto("Camera setup",new InvalidOperationException("Camera setup script is missing from the app package."),settings);return;}
   busy=true;cameraButton.Enabled=false;
   try{await RunCameraSetupAsync(remove);}
   finally{busy=false;RefreshCameraState();}
@@ -149,7 +157,7 @@ internal sealed class MainForm:Form {
  async Task<bool> RunCameraSetupAsync(bool remove){
   string action=remove?"Remove camera":"Install camera";
   string script=CameraSetupScript(remove);
-  if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";return false;}
+  if(!File.Exists(script)){status.Text="Use the packaged build; camera setup scripts are missing here.";IssueReporter.OpenAuto("Camera setup",new InvalidOperationException("Camera setup script is missing from the app package."),settings);return false;}
   bool ok=false;
   try{
    try{await Task.Run(()=>NativeCamera.LC_ShutdownCamera());}catch{}
@@ -162,13 +170,13 @@ internal sealed class MainForm:Form {
    int code=p.ExitCode;
    if(remove){
     if(code==0){status.Text="Camera removed. Other cameras were not changed.";ok=true;}
-    else if(code==2)status.Text="Camera was unregistered, but some files are still in use. Close Discord/camera apps, then press Remove camera again to clean up.";
-    else ShowSetupLog("Remove camera failed (exit "+code+")");
+    else if(code==2)status.Text="Camera was unregistered, but some files are still in use. Close Discord/camera apps, then remove again to clean up.";
+    else{ShowSetupLog("Remove camera failed (exit "+code+")");IssueReporter.OpenAuto("Remove camera",new InvalidOperationException("Remove camera script failed (exit "+code+")."),settings);}
    }else{
-    if(code==0){status.Text="Camera installed. Start a source, then select LiteCam in Discord; restart Discord if it does not appear.";ok=true;}
-    else ShowSetupLog("Install camera failed (exit "+code+")");
+    if(code==0){status.Text="Camera installed. Starting output…";ok=true;}
+    else{ShowSetupLog("Install camera failed (exit "+code+")");IssueReporter.OpenAuto("Install camera",new InvalidOperationException("Install camera script failed (exit "+code+")."),settings);}
    }
-  }catch(Exception e){status.Text=action+": "+e.Message;}
+  }catch(Exception e){status.Text=action+": "+e.Message;IssueReporter.OpenAuto("Camera setup",e,settings);}
   finally{RefreshCameraState();}
   if(!remove&&ok&&cameraReady)await EnsureCameraAsync();
   return ok;
@@ -193,10 +201,9 @@ internal sealed class MainForm:Form {
   else{cameraButton.Text="Camera: not installed ▾";cameraButton.ForeColor=Color.DimGray;state="Not installed";}
   cameraStateItem.Text=state;
   cameraButton.Enabled=!busy;
-  installItem.Text=keyOk||files?"Repair camera":"Install camera";
-  installItem.Enabled=!busy&&!controller.IsRunning;
   removeItem.Enabled=!busy&&!controller.IsRunning&&(keyOk||files);
   setupLogItem.Enabled=File.Exists(SetupLogPath());
+  UpdateStartLabel();
  }
  async Task EnsureCameraAsync(){if(!cameraReady)return;try{await Task.Run(()=>NativeCamera.Check(NativeCamera.LC_EnsureCamera(),"Creating virtual camera"));}catch(Exception e){if(!controller.IsRunning)status.Text="Camera device: "+e.Message;}}
  string ConfigKey()=>string.Join("|",settings.Mode,settings.SourceKind,settings.Source,settings.CameraDeviceId,settings.Width,settings.Height,settings.Fps,settings.Rotation,settings.Mirror,settings.Loop,settings.PhoneAddress,settings.ListenPort,settings.DestinationAddress,settings.DestinationPort);
@@ -214,13 +221,13 @@ internal sealed class MainForm:Form {
    status.Text="Downloading update…";var source=await Updates.DownloadAsync(update);
    status.Text="Installing update…";Updates.Apply(source);
    status.Text="Updating; LiteCam will restart.";ExitApp();
-  }catch(Exception e){availableUpdate=null;updateItem.Text="Check for updates";moreButton.Text="More ▾";moreButton.ForeColor=SystemColors.ControlText;if(!silent)status.Text="Update: "+e.Message;}
+  }catch(Exception e){availableUpdate=null;updateItem.Text="Check for updates";moreButton.Text="More ▾";moreButton.ForeColor=SystemColors.ControlText;if(!silent)status.Text="Update: "+e.Message;IssueReporter.OpenAuto("Update",e,settings);}
   finally{updateBusy=false;if(!IsDisposed)updateItem.Enabled=true;}
  }
 
  async Task<CameraDevice?> PickCameraAsync(){
   CameraDevice[] devices;
-  try{devices=await Task.Run(()=>NativeCamera.Devices());}catch(Exception e){status.Text="Camera enumeration failed: "+e.Message;return null;}
+  try{devices=await Task.Run(()=>NativeCamera.Devices());}catch(Exception e){status.Text="Camera enumeration failed: "+e.Message;IssueReporter.OpenAuto("Camera enumeration",e,settings);return null;}
   devices=devices.Where(d=>!d.Name.StartsWith("LiteCam",StringComparison.OrdinalIgnoreCase)).ToArray();
   if(devices.Length==0){MessageBox.Show(this,"No camera or capture devices found. Connect a UVC/DirectShow device that Windows can enumerate. Cameras with no Windows driver will not appear.","Select camera",MessageBoxButtons.OK,MessageBoxIcon.Information);return null;}
   using var dialog=new Form{Text="Select camera device",FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(560,360),MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,ShowIcon=false};
